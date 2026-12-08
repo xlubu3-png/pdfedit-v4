@@ -17,7 +17,7 @@
 
   Needs git, node/npm and network access while it runs; the app built from the result needs neither.
 #>
-param([string]$Version = '0.9.1')
+param([string]$Version = '0.9.2')
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path $PSScriptRoot -Parent

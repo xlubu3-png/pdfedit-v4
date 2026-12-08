@@ -81,6 +81,51 @@ public final class PageStraightener {
         }
     }
 
+    /** A photo set straight on its page: the page as a document of its own, and how far it was turned. */
+    public record Photo(byte[] pdf, double degrees, boolean cut) {
+    }
+
+    /**
+     * The page set straight as a photo of a sheet (see {@link PhotoSkew}), when it is a scan and needs that; null
+     * when it does not. Turned beyond a scanner's slant on white paper, the page's drawing is turned (as
+     * {@link #straightened}); a photo lying on a desk is drawn {@link #FLAT_DPI} sharp, turned, cut to its writing
+     * and put in as a picture on a page of its size at that sharpness.
+     */
+    public static Photo photo(byte[] pdf, int pageIndex) throws IOException {
+        try (PDDocument source = Loader.loadPDF(pdf)) {
+            if (!isScan(source, pageIndex)) {
+                return null;
+            }
+            PDFRenderer renderer = new PDFRenderer(source);
+            BufferedImage seen = renderer.renderImageWithDPI(pageIndex, PLAN_DPI, ImageType.RGB);
+            PhotoSkew.Plan plan = PhotoSkew.plan(seen);
+            if (plan == null) {
+                return null;
+            }
+            if (!plan.onDesk()) {
+                return new Photo(straightened(pdf, pageIndex, plan.angle()), plan.angle(), false);
+            }
+            float dpi = com.pdfedit.service.RenderLimits.cappedDpi(source.getPage(pageIndex).getCropBox(), FLAT_DPI);
+            BufferedImage sharp = renderer.renderImageWithDPI(pageIndex, dpi, ImageType.RGB);
+            BufferedImage straight = PhotoSkew.apply(sharp, plan);
+            if (straight == sharp) {
+                return null;
+            }
+            try (PDDocument copy = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                float width = straight.getWidth() * 72f / dpi;
+                float height = straight.getHeight() * 72f / dpi;
+                PDPage page = new PDPage(new PDRectangle(width, height));
+                copy.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(copy, page)) {
+                    cs.drawImage(org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(copy, straight, 0.9f),
+                            0, 0, width, height);
+                }
+                copy.save(out);
+                return new Photo(out.toByteArray(), plan.angle(), true);
+            }
+        }
+    }
+
     /**
      * The page as a document of its own, shown turned clockwise by {@code quarter} (0, 90, 180, 270) - a /Rotate,
      * which an uploaded document has baked into its drawing (PageRotationBaker) before it is edited.

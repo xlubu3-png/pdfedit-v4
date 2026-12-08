@@ -348,4 +348,24 @@ class ScanRulingsTest {
         assertThat(lines.horizontal()).isEmpty();
         assertThat(lines.vertical()).isEmpty();
     }
+
+    @Test
+    void findsTheBordersOfAFormPhotographedOnDimPaperWithAShadow() {
+        // Paper about 200, darker (down to 130) towards the right as in a shadow: one shade made all of it ink.
+        BufferedImage image = new BufferedImage(600, 400, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 400; y++) {
+            for (int x = 0; x < 600; x++) {
+                int v = 205 - x * 75 / 600;
+                image.setRGB(x, y, (v << 16) | (v << 8) | v);
+            }
+        }
+        Graphics2D g = image.createGraphics();
+        table(g);
+        g.dispose();
+
+        RulingLines.Lines lines = ScanRulings.of(image, PPP);
+
+        assertThat(ys(lines)).containsExactly(50L, 100L, 150L);
+        assertThat(xs(lines)).containsExactly(50L, 250L, 550L);
+    }
 }

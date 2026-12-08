@@ -289,6 +289,14 @@ public class PdfController {
             page = PageRotationBaker.bake(PageStraightener.quarterTurned(pdf, pageIndex, quarter));
             index = 0;
         }
+        // A photo of a sheet turned further than a scanner's slant, or lying on a desk: turned (and cut) first.
+        PageStraightener.Photo photo = PageStraightener.photo(page, index);
+        if (photo != null) {
+            page = photo.pdf();
+            index = 0;
+            log.info("기울기 바로잡기 {}쪽: 사진이라 {}° 돌렸습니다{}", pageIndex + 1, photo.degrees(),
+                    photo.cut() ? " (바탕을 잘라 냄)" : "");
+        }
         long t1 = System.nanoTime();
         double degrees;
         try (PDDocument doc = Loader.loadPDF(page)) {
@@ -297,7 +305,7 @@ public class PdfController {
         long t2 = System.nanoTime();
         // Photographed at a slant (the lines slope differently at the top and the bottom): laid flat instead.
         byte[] flat = PageStraightener.flattened(page, index);
-        if (quarter == 0 && degrees == 0 && flat == null) {
+        if (quarter == 0 && degrees == 0 && flat == null && photo == null) {
             return new StraightenResponse(null, 0, 0);
         }
         if (flat != null) {
@@ -308,12 +316,12 @@ public class PdfController {
         String copyId = store.store(info.fileName(), straight, 1);
         log.info("기울기 바로잡기 {}쪽: 방향 {} ms, 기울기 {} ms, 돌리기 {} ms, 저장 {} ms", pageIndex + 1,
                 (t1 - t0) / 1_000_000, (t2 - t1) / 1_000_000, (t3 - t2) / 1_000_000, (System.nanoTime() - t3) / 1_000_000);
-        if (quarter == 0 && flat == null) {
+        if (quarter == 0 && flat == null && photo == null) {
             // Turned a little, the page's edits still sit where they were; turned a quarter or more they would not.
             store.copyPageEdits(documentId, pageIndex, copyId, 0);
         }
         store.setOcr(copyId, 0, List.of());
-        return new StraightenResponse(copyId, degrees, quarter);
+        return new StraightenResponse(copyId, degrees + (photo != null ? photo.degrees() : 0), quarter);
     }
 
     /**

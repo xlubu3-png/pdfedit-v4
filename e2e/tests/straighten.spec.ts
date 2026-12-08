@@ -161,3 +161,47 @@ test('switched on, a scan is recognized as soon as it is opened, without asking'
     await page.request.put('/api/v1/pdf/settings', { data: { ...now, autoOcr: false } })
   }
 })
+
+test('a receipt photographed at a slant on a dark desk is turned and cut off the desk before it is read', async ({ page }) => {
+  await page.goto('/')
+  const photo = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1500
+    canvas.height = 2000
+    const g = canvas.getContext('2d')!
+    g.fillStyle = '#3c3a38'
+    g.fillRect(0, 0, canvas.width, canvas.height)
+    g.translate(750, 1000)
+    g.rotate((-15 * Math.PI) / 180)
+    g.translate(-750, -1000)
+    g.fillStyle = '#eceae4'
+    g.fillRect(380, 330, 740, 1340)
+    g.fillStyle = '#222'
+    g.font = '34px "Malgun Gothic", sans-serif'
+    for (let i = 0; i < 18; i++) {
+      g.fillText(`품목 ${i + 1}  아메리카노`, 420, 420 + i * 66)
+      g.fillText(`${(i + 1) * 1500}원`, 900, 420 + i * 66)
+    }
+    return canvas.toDataURL('image/jpeg', 0.92)
+  })
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: '영수증.jpg',
+    mimeType: 'image/jpeg',
+    buffer: Buffer.from(photo.split(',')[1], 'base64'),
+  })
+  await expect(page.getByText(/그림 파일을 PDF로 바꿔 열었습니다/)).toBeVisible()
+  const before = await firstPageDocument(page)
+
+  await page.locator('.page-card').first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /기울기 바로잡기/ }).click()
+  await expect(page.locator('.info-banner[role=status]').last()).toContainText('1쪽의 기울기를 바로잡았습니다', { timeout: 60_000 })
+  const after = await firstPageDocument(page)
+  expect(after).not.toBe(before)
+
+  const read = await page.request.post(`/api/v1/pdf/documents/${after}/pages/0/ocr`)
+  expect(read.ok()).toBeTruthy()
+  const lines = (await read.json()).lines
+  const text = lines.map((l: { text: string }) => l.text.replace(/\s+/g, '')).join('|')
+  expect(text).toContain('아메리카노')
+  for (const line of lines) expect(Math.abs(line.tilt ?? 0)).toBeLessThan(1)
+})

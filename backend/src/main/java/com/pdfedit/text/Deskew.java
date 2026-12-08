@@ -46,6 +46,27 @@ final class Deskew {
      * enough or the slant cannot be told.
      */
     static double angle(BufferedImage image) {
+        Estimate e = estimate(image);
+        if (Math.abs(e.angle()) < MIN_APPLY || e.gain() < MIN_GAIN || e.lines() < MIN_LINES) {
+            return 0;
+        }
+        return Math.round(e.angle() * 100) / 100.0;
+    }
+
+    /**
+     * The sharpest slant within {@link #MAX_DEGREES} (clockwise degrees), how much sharper its peaks are than none,
+     * and how many lines of text it shows; nothing ({@code gain} 1) on a page with too little ink.
+     */
+    record Estimate(double angle, double gain, int lines) {
+        static final Estimate NONE = new Estimate(0, 1, 0);
+
+        /** Sure of a slant inside the range (not at its edge, where a slant beyond it peaks too). */
+        boolean sure() {
+            return gain >= MIN_GAIN && lines >= MIN_LINES && Math.abs(angle) < MAX_DEGREES - 0.3;
+        }
+    }
+
+    static Estimate estimate(BufferedImage image) {
         int step = Math.max(1, Math.max(image.getWidth(), image.getHeight()) / TARGET_LONG);
         int w = image.getWidth() / step;
         int h = image.getHeight() / step;
@@ -66,7 +87,7 @@ final class Deskew {
             }
         }
         if (n < MIN_POINTS) {
-            return 0;
+            return Estimate.NONE;
         }
         int bins = (int) Math.ceil(Math.hypot(w, h)) + 4;
         double none = sharpness(xs, ys, n, 0, bins);
@@ -87,20 +108,21 @@ final class Deskew {
                 best = a;
             }
         }
-        if (Math.abs(best) < MIN_APPLY || bestScore < none * MIN_GAIN || lines(xs, ys, n, best, bins) < MIN_LINES) {
-            return 0;
-        }
-        return Math.round(best * 100) / 100.0;
+        return new Estimate(best, none > 0 ? bestScore / none : 1, lines(xs, ys, n, best, bins));
     }
 
     /** How many lines of text (bands of rows with ink, gaps between) the page has, turned by {@code degrees}. */
     static int lines(double[] xs, double[] ys, int n, double degrees, int bins) {
+        return lines(xs, ys, n, degrees, bins, BAND_SHARE);
+    }
+
+    static int lines(double[] xs, double[] ys, int n, double degrees, int bins, double share) {
         int[] counts = rows(xs, ys, n, degrees, bins);
         int most = 0;
         for (int c : counts) {
             most = Math.max(most, c);
         }
-        double inked = Math.max(1, most * BAND_SHARE);
+        double inked = Math.max(1, most * share);
         int bands = 0;
         boolean in = false;
         for (int c : counts) {

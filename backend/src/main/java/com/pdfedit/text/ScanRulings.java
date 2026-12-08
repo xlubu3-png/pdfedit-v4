@@ -28,6 +28,14 @@ import org.apache.pdfbox.rendering.PDFRenderer;
  */
 public final class ScanRulings {
 
+    /** Paper darker than this (its commonest shade, 0 - 255) is dim: a photo, not a scan or a drawn page. */
+    private static final int DIM_PAPER = 225;
+    /** On dim paper, ink is this much darker than the paper of its block ... */
+    private static final int INK_BELOW_PAPER = 35;
+    /** ... a square block this many points on a side, whose paper is the shade 80 % of its pixels are as dark as. */
+    private static final float PAPER_BLOCK_PT = 12;
+    private static final double PAPER_SHARE = 0.8;
+
     /** Resolution the page is looked at: enough to tell a 1-pixel line, quick even for A3. */
     static final float DPI = 120;
     /**
@@ -134,6 +142,60 @@ public final class ScanRulings {
         return new RulingLines.Lines(lines.horizontal(), lines.vertical(), turn, px, py);
     }
 
+    /**
+     * When the page's paper is dim (a photo of a form: the paper about 200, shadows down to 120, after kordoc 4.25.35),
+     * keeps as ink only what is {@link #INK_BELOW_PAPER} darker than the paper of its block, and says so; a white or
+     * cream page is left as it is.
+     */
+    static boolean dimPaper(int[] grey, int[] histogram, boolean[] ink, int w, int h, float pointsPerPixel) {
+        int paper = 255;
+        for (int v = 0; v < 256; v++) {
+            if (histogram[v] > histogram[paper]) {
+                paper = v;
+            }
+        }
+        if (paper >= DIM_PAPER) {
+            return false;
+        }
+        int block = Math.max(8, Math.round(PAPER_BLOCK_PT / pointsPerPixel));
+        int bw = (w + block - 1) / block;
+        int bh = (h + block - 1) / block;
+        int[] limit = new int[bw * bh];
+        int[] counts = new int[256];
+        for (int by = 0; by < bh; by++) {
+            for (int bx = 0; bx < bw; bx++) {
+                java.util.Arrays.fill(counts, 0);
+                int x0 = bx * block;
+                int y0 = by * block;
+                int x1 = Math.min(w, x0 + block);
+                int y1 = Math.min(h, y0 + block);
+                for (int y = y0; y < y1; y++) {
+                    for (int x = x0; x < x1; x++) {
+                        counts[grey[y * w + x]]++;
+                    }
+                }
+                double want = (double) (x1 - x0) * (y1 - y0) * PAPER_SHARE;
+                int v = 0;
+                for (int seen = 0; v < 255; v++) {
+                    seen += counts[v];
+                    if (seen >= want) {
+                        break;
+                    }
+                }
+                limit[by * bw + bx] = v - INK_BELOW_PAPER;
+            }
+        }
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                if (ink[i] && grey[i] > limit[(y / block) * bw + x / block]) {
+                    ink[i] = false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** The lines in a page picture, scaled to points by {@code pointsPerPixel}. */
     static RulingLines.Lines of(BufferedImage image, float pointsPerPixel) {
         return of(image, pointsPerPixel, List.of());
@@ -160,6 +222,9 @@ public final class ScanRulings {
                 histogram[luma]++;
             }
         }
+        // A photo of a form on dim paper (about 200, shadows down to 120): one shade made the whole paper ink and the
+        // borders were lost in it. There ink is what is clearly darker than the paper round it.
+        boolean dim = dimPaper(grey, histogram, ink, w, h, pointsPerPixel);
         // A grey shaded area (a header row) is not ink, however dark: the same grey all round a pixel is a fill, and
         // the borders drawn across it, and its letters, stand out from it (kordoc's shaded header bands).
         // The inside of a fill is the same grey on all four sides; its rim (beside a border drawn over it, at its
@@ -230,6 +295,10 @@ public final class ScanRulings {
             for (Line line : join(dottedRuns(page, alongX))) {
                 found.add(new Found(alongX, Kind.DOTTED, line));
             }
+            if (dim) {
+                // On a photo the light falls unevenly: a shadow's edge is no shaded cell's.
+                continue;
+            }
             for (Line line : join(fillEdgeRuns(page, alongX))) {
                 found.add(new Found(alongX, Kind.FILL, line));
             }
@@ -274,7 +343,10 @@ public final class ScanRulings {
                 vertical.add(new RulingLines.Vertical(p.across, p.from, p.to));
             }
         }
-        faintInsideFrames(page, colours, horizontal, vertical);
+        if (!dim) {
+            // Faint rules are told against white paper; on a photo's dim paper the shadows would be taken.
+            faintInsideFrames(page, colours, horizontal, vertical);
+        }
         return new RulingLines.Lines(horizontal, vertical);
     }
 

@@ -29,10 +29,14 @@ const { univerAPI: api } = createUniver({
 
 let changed = false
 let loading = false
-/** The spreadsheet is up and drawn (its "steady" stage); at the latest a few seconds after it started. */
-const steady = new Promise<void>((resolve) => {
+/**
+ * The spreadsheet is up and drawn (its "rendered" stage); at the latest a few seconds after it started. Its next
+ * stage, "steady", is only a wait of 3 seconds: a sheet took over 4 to open. What is typed at once after "rendered"
+ * is taken, and nothing counts as changed by itself (tried on a CPU slowed 4 times as well).
+ */
+const drawn = new Promise<void>((resolve) => {
   const listener = api.addEvent(api.Event.LifeCycleChanged, (event) => {
-    if (event.stage >= 3) {
+    if (event.stage >= 2) {
       listener.dispose()
       resolve()
     }
@@ -51,7 +55,7 @@ const polish: PolishApi = {
     if (shown) api.disposeUnit(shown.getId())
     api.createWorkbook({ ...(book as unknown as IWorkbookData), locale: LocaleType.KO_KR })
     // The first drawing of a workbook runs commands of its own; they are not the user's changes.
-    return steady.then(
+    return drawn.then(
       () =>
         new Promise<void>((resolve) =>
           setTimeout(() => {

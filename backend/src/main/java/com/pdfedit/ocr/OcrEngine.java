@@ -7,6 +7,9 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -18,6 +21,7 @@ import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
+import ai.onnxruntime.TensorInfo;
 
 /**
  * Reads the text on a picture with the PaddleOCR PP-OCRv5 models (src/main/resources/ocr): one model finds the
@@ -79,6 +83,8 @@ public final class OcrEngine implements AutoCloseable {
     private final String recInput;
     /** Index 0 is the CTC blank; the last entry is a space. */
     private final String[] characters;
+    /** How many likelihoods the reader gives at every step: a few more than there are characters. */
+    private final int recClasses;
 
     private OcrEngine(OrtEnvironment env, OrtSession detector, OrtSession reader) throws OrtException {
         this.env = env;
@@ -86,6 +92,8 @@ public final class OcrEngine implements AutoCloseable {
         this.reader = reader;
         this.detInput = detector.getInputNames().iterator().next();
         this.recInput = reader.getInputNames().iterator().next();
+        long[] recShape = ((TensorInfo) reader.getOutputInfo().values().iterator().next().getInfo()).getShape();
+        this.recClasses = (int) recShape[recShape.length - 1];
         String list = reader.getMetadata().getCustomMetadata().get("character");
         if (list == null) {
             throw new IllegalStateException("The recognition model carries no character list");
@@ -1351,6 +1359,54 @@ public final class OcrEngine implements AutoCloseable {
         }
     }
 
+    /**
+     * Runs the model with its output written straight into {@code out}. Taken from the library's own result it is
+     * copied twice into new arrays, and what the reader gives for a few lines is tens of MB (every letter's
+     * likelihood at every step): a page left the Java heap over 1 GB of them to clear away.
+     */
+    private void run(OrtSession model, String inputName, FloatBuffer in, long[] inShape, FloatBuffer out, long[] outShape)
+            throws OrtException {
+        try (OnnxTensor input = OnnxTensor.createTensor(env, in, inShape);
+                OnnxTensor output = OnnxTensor.createTensor(env, out, outShape);
+                OrtSession.Result result = model.run(Map.of(inputName, input),
+                        Map.of(model.getOutputNames().iterator().next(), output))) {
+            // The result is in out.
+        }
+    }
+
+    /** How many steps the reader gives for a line laid out {@code width} pixels wide. */
+    static int stepsOf(int width) {
+        return (width + 3) / 8;
+    }
+
+    /** Room outside the Java heap for a model's input or output, used again for the next one and given back at once. */
+    private static final class NativeFloats implements AutoCloseable {
+        private Arena arena;
+        private MemorySegment room = MemorySegment.NULL;
+
+        /** Room for {@code n} floats, all 0. */
+        FloatBuffer of(int n) {
+            long bytes = (long) n * Float.BYTES;
+            if (room.byteSize() < bytes) {
+                close();
+                arena = Arena.ofConfined();
+                room = arena.allocate(bytes, 64);
+            } else {
+                room.asSlice(0, bytes).fill((byte) 0);
+            }
+            return room.asSlice(0, bytes).asByteBuffer().order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+
+        @Override
+        public void close() {
+            if (arena != null) {
+                arena.close();
+                arena = null;
+                room = MemorySegment.NULL;
+            }
+        }
+    }
+
     private List<float[]> detect(int[] rgb, int width, int height, double boost) throws OrtException {
         double ratio = boost * (Math.min(width, height) < DET_MIN_SIDE ? (double) DET_MIN_SIDE / Math.min(width, height) : 1);
         int dw = (int) (Math.rint((int) (width * ratio) / 32.0) * 32);
@@ -1358,18 +1414,15 @@ public final class OcrEngine implements AutoCloseable {
         if (dw <= 0 || dh <= 0) {
             return List.of();
         }
-        float[] input = new float[3 * dw * dh];
-        putResized(rgb, width, height, dw, dh, input, 0, dw, dw * dh);
-        try (OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[] {1, 3, dh, dw});
-                OrtSession.Result result = detector.run(Map.of(detInput, tensor))) {
-            OnnxTensor out = (OnnxTensor) result.get(0);
-            long[] shape = out.getInfo().getShape();
-            int mh = (int) shape[2];
-            int mw = (int) shape[3];
-            float[] prob = new float[mw * mh];
-            out.getFloatBuffer().get(prob);
-            return TextBoxes.find(prob, mw, mh, width, height);
+        float[] prob = new float[dw * dh];
+        try (NativeFloats input = new NativeFloats(); NativeFloats output = new NativeFloats()) {
+            FloatBuffer in = input.of(3 * dw * dh);
+            putResized(rgb, width, height, dw, dh, in, 0, dw, dw * dh);
+            FloatBuffer out = output.of(dw * dh);
+            run(detector, detInput, in, new long[] {1, 3, dh, dw}, out, new long[] {1, 1, dh, dw});
+            out.get(0, prob);
         }
+        return TextBoxes.find(prob, dw, dh, width, height);
     }
 
     /**
@@ -1466,21 +1519,17 @@ public final class OcrEngine implements AutoCloseable {
         int width = (int) (REC_HEIGHT * ratio);
         int resized = Math.max((int) Math.min(Math.ceil(REC_HEIGHT * (double) w / h), width), 1);
         int plane = REC_HEIGHT * width;
-        float[] input = new float[3 * plane];
-        putResized(rgb, w, h, resized, REC_HEIGHT, input, 0, width, plane);
-        float[] probs;
-        int steps;
-        int classes;
-        try (OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[] {1, 3, REC_HEIGHT, width});
-                OrtSession.Result result = reader.run(Map.of(recInput, tensor))) {
-            OnnxTensor out = (OnnxTensor) result.get(0);
-            long[] shape = out.getInfo().getShape();
-            steps = (int) shape[1];
-            classes = (int) shape[2];
-            probs = new float[steps * classes];
-            out.getFloatBuffer().get(probs);
+        int steps = stepsOf(width);
+        int classes = recClasses;
+        float[] probs = new float[steps * classes];
+        try (NativeFloats input = new NativeFloats(); NativeFloats output = new NativeFloats()) {
+            FloatBuffer in = input.of(3 * plane);
+            putResized(rgb, w, h, resized, REC_HEIGHT, in, 0, width, plane);
+            FloatBuffer out = output.of(steps * classes);
+            run(reader, recInput, in, new long[] {1, 3, REC_HEIGHT, width}, out, new long[] {1, steps, classes});
+            out.get(0, probs);
         }
-        Read best = decode(probs, 0, steps, classes, (double) width / steps / resized);
+        Read best = decode(FloatBuffer.wrap(probs), 0, steps, classes, (double) width / steps / resized);
         List<Float> bestConfidences = letterConfidences(probs, steps, classes, best.text());
         List<Candidate> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -1625,35 +1674,31 @@ public final class OcrEngine implements AutoCloseable {
             order[k] = k;
         }
         Arrays.sort(order, Comparator.comparingDouble(k -> (double) sizes.get(k)[0] / sizes.get(k)[1]));
-        for (int begin = 0; begin < order.length; begin += REC_BATCH) {
-            int end = Math.min(order.length, begin + REC_BATCH);
-            double maxRatio = (double) REC_MIN_WIDTH / REC_HEIGHT;
-            for (int i = begin; i < end; i++) {
-                int[] size = sizes.get(order[i]);
-                maxRatio = Math.max(maxRatio, (double) size[0] / size[1]);
-            }
-            int width = (int) (REC_HEIGHT * maxRatio);
-            int n = end - begin;
-            int plane = REC_HEIGHT * width;
-            float[] input = new float[n * 3 * plane];
-            int[] resizedWidths = new int[n];
-            for (int i = begin; i < end; i++) {
-                int[] size = sizes.get(order[i]);
-                double ratio = (double) size[0] / size[1];
-                int resized = Math.max((int) Math.min(Math.ceil(REC_HEIGHT * ratio), width), 1);
-                resizedWidths[i - begin] = resized;
-                putResized(crops.get(order[i]), size[0], size[1], resized, REC_HEIGHT, input,
-                        (i - begin) * 3 * plane, width, plane);
-            }
-            try (OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input),
-                    new long[] {n, 3, REC_HEIGHT, width});
-                    OrtSession.Result result = reader.run(Map.of(recInput, tensor))) {
-                OnnxTensor out = (OnnxTensor) result.get(0);
-                long[] shape = out.getInfo().getShape();
-                int steps = (int) shape[1];
-                int classes = (int) shape[2];
-                float[] probs = new float[n * steps * classes];
-                out.getFloatBuffer().get(probs);
+        int classes = recClasses;
+        try (NativeFloats inputs = new NativeFloats(); NativeFloats outputs = new NativeFloats()) {
+            for (int begin = 0; begin < order.length; begin += REC_BATCH) {
+                int end = Math.min(order.length, begin + REC_BATCH);
+                double maxRatio = (double) REC_MIN_WIDTH / REC_HEIGHT;
+                for (int i = begin; i < end; i++) {
+                    int[] size = sizes.get(order[i]);
+                    maxRatio = Math.max(maxRatio, (double) size[0] / size[1]);
+                }
+                int width = (int) (REC_HEIGHT * maxRatio);
+                int n = end - begin;
+                int plane = REC_HEIGHT * width;
+                FloatBuffer input = inputs.of(n * 3 * plane);
+                int[] resizedWidths = new int[n];
+                for (int i = begin; i < end; i++) {
+                    int[] size = sizes.get(order[i]);
+                    double ratio = (double) size[0] / size[1];
+                    int resized = Math.max((int) Math.min(Math.ceil(REC_HEIGHT * ratio), width), 1);
+                    resizedWidths[i - begin] = resized;
+                    putResized(crops.get(order[i]), size[0], size[1], resized, REC_HEIGHT, input,
+                            (i - begin) * 3 * plane, width, plane);
+                }
+                int steps = stepsOf(width);
+                FloatBuffer probs = outputs.of(n * steps * classes);
+                run(reader, recInput, input, new long[] {n, 3, REC_HEIGHT, width}, probs, new long[] {n, steps, classes});
                 for (int i = 0; i < n; i++) {
                     // Step t of the output covers the input's columns around (t + 0.5) * width / steps.
                     double stepWidth = (double) width / steps / resizedWidths[i];
@@ -1669,7 +1714,7 @@ public final class OcrEngine implements AutoCloseable {
      * of a word are ({@link #spaceGap}). A line where the model did give spaces keeps its own: those come from
      * text set wide (justified), where gaps tell nothing.
      */
-    private Read decode(float[] probs, int base, int steps, int classes, double stepWidth) {
+    private Read decode(FloatBuffer probs, int base, int steps, int classes, double stepWidth) {
         List<String> text = new ArrayList<>();
         List<Float> textAt = new ArrayList<>();
         List<String> spaced = new ArrayList<>();
@@ -1680,11 +1725,13 @@ public final class OcrEngine implements AutoCloseable {
         int previous = -1;
         int lastStep = -1;
         String lastChar = null;
+        float[] step = new float[classes];
         for (int t = 0; t < steps; t++) {
+            probs.get(base + t * classes, step);
             int best = 0;
-            float bestProb = probs[base + t * classes];
+            float bestProb = step[0];
             for (int c = 1; c < classes; c++) {
-                float p = probs[base + t * classes + c];
+                float p = step[c];
                 if (p > bestProb) {
                     best = c;
                     bestProb = p;
@@ -1797,7 +1844,7 @@ public final class OcrEngine implements AutoCloseable {
      * into {@code out} as three planes, blue, green, red (the order the models were trained on), each value
      * scaled to -1..1. Rows are {@code rowStride} apart and planes {@code planeStride}; the rest stays 0.
      */
-    static void putResized(int[] rgb, int sw, int sh, int dw, int dh, float[] out, int base, int rowStride,
+    static void putResized(int[] rgb, int sw, int sh, int dw, int dh, FloatBuffer out, int base, int rowStride,
             int planeStride) {
         int[] x0 = new int[dw];
         int[] x1 = new int[dw];
@@ -1823,7 +1870,7 @@ public final class OcrEngine implements AutoCloseable {
                     float top = ((p00 >> shift) & 0xff) * (1 - wx) + ((p01 >> shift) & 0xff) * wx;
                     float bottom = ((p10 >> shift) & 0xff) * (1 - wx) + ((p11 >> shift) & 0xff) * wx;
                     float v = top * (1 - wy) + bottom * wy;
-                    out[at + c * planeStride] = v / 127.5f - 1f;
+                    out.put(at + c * planeStride, v / 127.5f - 1f);
                 }
             }
         }

@@ -52,7 +52,7 @@ WINTECH 문서편집기는 **회사 안에서 쓰는 프로그램**입니다. �
 
 | 파일 | 출처 |
 |---|---|
-| `onnxruntime-LICENSE.txt`, `onnxruntime-ThirdPartyNotices.txt` | github.com/microsoft/onnxruntime v1.31.0 |
+| `onnxruntime-LICENSE.txt`, `onnxruntime-ThirdPartyNotices.txt` | github.com/microsoft/onnxruntime v1.32.0 |
 | `logback-LICENSE.txt` | github.com/qos-ch/logback v_1.5.38 |
 | `EPL-1.0.txt`, `OFL-1.1.txt`, `LPPL-1.3c.txt` | SPDX license-list-data |
 | `jspecify-LICENSE.txt` | github.com/jspecify/jspecify v1.0.0 |

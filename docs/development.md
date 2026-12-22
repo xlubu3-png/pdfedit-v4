@@ -9,7 +9,7 @@
 
 ## 구조
 
-- `backend/` — Spring Boot 4.1.2 + Apache PDFBox 3.0.8 (Java 25 toolchain, Gradle wrapper 포함)
+- `backend/` — Spring Boot 4.1.4 + Apache PDFBox 3.0.8 (Java 25 toolchain, Gradle wrapper 포함)
   - `com.pdfedit.text` — 텍스트 런 추출(`TextExtraction`), 덮개 영역 계산(`VerticalBounds`), 글꼴 매칭(`FontMatcher`), 설치된 글꼴 색인(`SystemFonts`)
   - `com.pdfedit.text.RunPainter` — 수정한 줄을 원본 글리프 그대로 다시 그림(부분 서식의 굵게·색·크기·밑줄 포함)
   - `com.pdfedit.ocr` — 스캔한 쪽의 글자 인식: PaddleOCR PP-OCRv5 모델(`src/main/resources/ocr`, 한국어)을 ONNX Runtime

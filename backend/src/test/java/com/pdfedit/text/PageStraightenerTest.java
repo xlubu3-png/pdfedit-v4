@@ -60,7 +60,14 @@ class PageStraightenerTest {
 
     private static double angleOf(byte[] pdf) throws Exception {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
-            return PageStraightener.angle(doc, 0);
+            PageStraightener.Straight straight = PageStraightener.straighten(doc, 0);
+            return straight == null ? 0 : straight.degrees();
+        }
+    }
+
+    private static PageStraightener.Straight straightened(byte[] pdf) throws Exception {
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            return PageStraightener.straighten(doc, 0);
         }
     }
 
@@ -70,7 +77,7 @@ class PageStraightenerTest {
         double degrees = angleOf(askew);
         assertThat(degrees).isCloseTo(2, within(0.3));
 
-        byte[] straight = PageStraightener.straightened(askew, 0, degrees);
+        byte[] straight = straightened(askew).pdf();
 
         assertThat(angleOf(straight)).isZero();
         try (PDDocument doc = Loader.loadPDF(straight)) {
@@ -84,7 +91,7 @@ class PageStraightenerTest {
         byte[] askew = scan(-1.5);
         double degrees = angleOf(askew);
         assertThat(degrees).isCloseTo(-1.5, within(0.3));
-        assertThat(angleOf(PageStraightener.straightened(askew, 0, degrees))).isZero();
+        assertThat(angleOf(straightened(askew).pdf())).isZero();
     }
 
     @Test
@@ -133,7 +140,50 @@ class PageStraightenerTest {
                 cs.endText();
             }
             doc.save(out);
-            assertThat(angleOf(out.toByteArray())).isZero();
+            assertThat(PageStraightener.isScan(doc, 0)).isFalse();
+        }
+    }
+
+    /** A page of the picture alone, laid over the whole of an A4 page as an opened photo is. */
+    private static byte[] photoPage(BufferedImage picture) throws Exception {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.A4);
+            doc.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(doc, picture, 0.9f), 0, 0,
+                        PDRectangle.A4.getWidth(), PDRectangle.A4.getHeight());
+            }
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void aPhotoCutOffTheDeskKeepsItsSharpness() throws Exception {
+        // 3000 x 4243 on A4, about 363 dpi: a phone's photo.
+        BufferedImage small = PhotoSkewTest.receipt(12, 60);
+        BufferedImage photo = new BufferedImage(3000, 4243, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = photo.createGraphics();
+        g.drawImage(small, 0, 0, 3000, 4243, null);
+        g.dispose();
+
+        PageStraightener.Straight straight = straightened(photoPage(photo));
+
+        assertThat(straight.cut()).isTrue();
+        assertThat(straight.turned()).as("its edits would not fit").isFalse();
+        try (PDDocument doc = Loader.loadPDF(straight.pdf())) {
+            PDPage page = doc.getPage(0);
+            var image = (org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject) page.getResources()
+                    .getXObject(page.getResources().getXObjectNames().iterator().next());
+            assertThat(image.getWidth() / page.getMediaBox().getWidth() * 72).isCloseTo(363, within(5f));
+        }
+    }
+
+    @Test
+    void aPageIsRedrawnNoSharperThanUsefulAndNoLessThanReadable() throws Exception {
+        try (PDDocument doc = Loader.loadPDF(scan(0))) {
+            // The picture has 100 dpi.
+            assertThat(PageStraightener.redrawnDpi(doc, 0)).isEqualTo(PageStraightener.MIN_REDRAWN_DPI);
         }
     }
 }

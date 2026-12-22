@@ -264,64 +264,54 @@ public class PdfController {
             throw new InvalidEditException("없는 페이지는 바로잡을 수 없습니다.");
         }
         byte[] pdf = store.getContent(documentId);
+        long t0 = System.nanoTime();
+        long t1;
+        int quarter = 0;
+        byte[] upright = null;
+        PageStraightener.Straight straight;
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             if (!PageStraightener.isScan(doc, pageIndex)) {
                 return new StraightenResponse(null, 0, 0);
             }
-        }
-        long t0 = System.nanoTime();
-        int quarter = 0;
-        // Without wayUp only the slant is set straight: the screen asks for the way up only when the page did not
-        // read well upright (most pages are upright, and telling it costs most of this).
-        if (turn != null && shown % 360 == 0) {
-            // Told already (by the reading, which found the page upside down or on its side).
-            quarter = Math.floorMod(turn, 360) / 90 * 90;
-        } else if (wayUp && shown % 360 == 0 && pageOcr != null) {
-            try {
-                quarter = pageOcr.uprightTurn(pdf, pageIndex);
-            } catch (com.pdfedit.ocr.OcrUnavailableException e) {
-                // Without the reader the way up cannot be told; the slant still can.
+            // Without wayUp only the slant is set straight: the screen asks for the way up only when the page did not
+            // read well upright (most pages are upright, and telling it costs most of this).
+            if (turn != null && shown % 360 == 0) {
+                // Told already (by the reading, which found the page upside down or on its side).
+                quarter = Math.floorMod(turn, 360) / 90 * 90;
+            } else if (wayUp && shown % 360 == 0 && pageOcr != null) {
+                try {
+                    quarter = pageOcr.uprightTurn(pdf, pageIndex);
+                } catch (com.pdfedit.ocr.OcrUnavailableException e) {
+                    // Without the reader the way up cannot be told; the slant still can.
+                }
+            }
+            t1 = System.nanoTime();
+            if (quarter == 0) {
+                straight = PageStraightener.straighten(doc, pageIndex);
+            } else {
+                upright = PageRotationBaker.bake(PageStraightener.quarterTurned(pdf, pageIndex, quarter));
+                try (PDDocument turned = Loader.loadPDF(upright)) {
+                    straight = PageStraightener.straighten(turned, 0);
+                }
             }
         }
-        byte[] page = pdf;
-        int index = pageIndex;
-        if (quarter != 0) {
-            page = PageRotationBaker.bake(PageStraightener.quarterTurned(pdf, pageIndex, quarter));
-            index = 0;
-        }
-        // A photo of a sheet turned further than a scanner's slant, or lying on a desk: turned (and cut) first.
-        PageStraightener.Photo photo = PageStraightener.photo(page, index);
-        if (photo != null) {
-            page = photo.pdf();
-            index = 0;
-            log.info("기울기 바로잡기 {}쪽: 사진이라 {}° 돌렸습니다{}", pageIndex + 1, photo.degrees(),
-                    photo.cut() ? " (바탕을 잘라 냄)" : "");
-        }
-        long t1 = System.nanoTime();
-        double degrees;
-        try (PDDocument doc = Loader.loadPDF(page)) {
-            degrees = PageStraightener.angle(doc, index);
-        }
-        long t2 = System.nanoTime();
-        // Photographed at a slant (the lines slope differently at the top and the bottom): laid flat instead.
-        byte[] flat = PageStraightener.flattened(page, index);
-        if (quarter == 0 && degrees == 0 && flat == null && photo == null) {
+        if (straight == null && quarter == 0) {
             return new StraightenResponse(null, 0, 0);
         }
-        if (flat != null) {
-            log.info("기울기 바로잡기 {}쪽: 비스듬히 찍힌 쪽이라 원근을 폈습니다", pageIndex + 1);
-        }
-        byte[] straight = flat != null ? flat : degrees == 0 ? page : PageStraightener.straightened(page, index, degrees);
-        long t3 = System.nanoTime();
-        String copyId = store.store(info.fileName(), straight, 1);
-        log.info("기울기 바로잡기 {}쪽: 방향 {} ms, 기울기 {} ms, 돌리기 {} ms, 저장 {} ms", pageIndex + 1,
-                (t1 - t0) / 1_000_000, (t2 - t1) / 1_000_000, (t3 - t2) / 1_000_000, (System.nanoTime() - t3) / 1_000_000);
-        if (quarter == 0 && flat == null && photo == null) {
+        long t2 = System.nanoTime();
+        String copyId = store.store(info.fileName(), straight != null ? straight.pdf() : upright, 1);
+        // One line a page, kept in the log the problem report sends.
+        log.info("기울기 바로잡기 {}쪽: {}도 돌림{}{}, 방향 {} ms, 기울기 {} ms, 저장 {} ms", pageIndex + 1,
+                quarter + (straight != null ? straight.degrees() : 0),
+                straight != null && straight.cut() ? ", 사진의 바탕을 잘라 냄" : "",
+                straight != null && straight.flat() ? ", 비스듬히 찍힌 쪽이라 원근을 폄" : "",
+                (t1 - t0) / 1_000_000, (t2 - t1) / 1_000_000, (System.nanoTime() - t2) / 1_000_000);
+        if (quarter == 0 && straight.turned()) {
             // Turned a little, the page's edits still sit where they were; turned a quarter or more they would not.
             store.copyPageEdits(documentId, pageIndex, copyId, 0);
         }
         store.setOcr(copyId, 0, List.of());
-        return new StraightenResponse(copyId, degrees + (photo != null ? photo.degrees() : 0), quarter);
+        return new StraightenResponse(copyId, straight != null ? straight.degrees() : 0, quarter);
     }
 
     /**

@@ -1,18 +1,28 @@
 package com.pdfedit.text;
 
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.util.Matrix;
+
+import com.pdfedit.service.RenderLimits;
 
 /**
  * Sets a scanned page straight: a sheet fed a little askew (0.25 - 5 degrees) is turned back, as {@link Deskew}
@@ -22,8 +32,14 @@ import org.apache.pdfbox.util.Matrix;
  */
 public final class PageStraightener {
 
-    /** The page is looked at this sharp to measure it (Deskew works on about 1000 pixels anyway). */
-    private static final float DPI = 100;
+    /** The page is looked at this sharp to tell a photo and a slant seen in perspective: at 100 the slopes were off. */
+    private static final float SEEN_DPI = 150;
+    /** ... and made this sharp from that to measure how far a sheet was fed askew (Deskew takes about 1000 pixels). */
+    private static final float ANGLE_DPI = 100;
+    /** A page redrawn as a picture (laid flat, or cut off a desk) is at least this sharp: enough for 8-point print. */
+    static final float MIN_REDRAWN_DPI = 200;
+    /** ... and as sharp as its own picture up to this: a phone's 12 million pixels on A4 are about 345. */
+    static final float MAX_REDRAWN_DPI = 400;
     /** A page with more letters of real text than this is not a scan. */
     private static final int MAX_TEXT = 20;
 
@@ -31,98 +47,129 @@ public final class PageStraightener {
     }
 
     /**
-     * Degrees to turn the page clockwise (as it is seen) to set it straight; 0 when it is straight enough, its slant
-     * cannot be told, or it is not a scan.
+     * A page set straight, as a document of its own.
+     *
+     * @param degrees how far it was turned clockwise
+     * @param turned  only turned a little, as a sheet fed askew: what was put on the page still sits where it was
+     * @param cut     a photo cut off the desk it lay on
+     * @param flat    a photo taken at a slant, laid flat
      */
-    public static double angle(PDDocument document, int pageIndex) throws IOException {
-        if (!isScan(document, pageIndex)) {
-            return 0;
-        }
-        BufferedImage seen = new PDFRenderer(document).renderImageWithDPI(pageIndex, DPI, ImageType.GRAY);
-        return Deskew.angle(seen);
-    }
-
-    /** A page laid flat is drawn again this sharp (enough to read 8-point print). */
-    private static final float FLAT_DPI = 200;
-    /** ... and is told on the page drawn this sharp: at 100 dpi the bands' slopes were off by half a degree. */
-    private static final float PLAN_DPI = 150;
-
-    /**
-     * The page as a document of its own laid flat, when it is a scan or photo taken at a slant - its lines sloping
-     * differently at the top and the bottom, which turning cannot set straight (see {@link Dewarp}); null when it is
-     * not. Told on the page drawn small; then drawn {@link #FLAT_DPI} sharp, laid flat, and put in as a picture the
-     * size of the page.
-     */
-    public static byte[] flattened(byte[] pdf, int pageIndex) throws IOException {
-        try (PDDocument source = Loader.loadPDF(pdf)) {
-            if (!isScan(source, pageIndex)) {
-                return null;
-            }
-            PDFRenderer renderer = new PDFRenderer(source);
-            BufferedImage seen = renderer.renderImageWithDPI(pageIndex, PLAN_DPI, ImageType.RGB);
-            Dewarp.Plan plan = Dewarp.plan(seen);
-            if (plan == null) {
-                return null;
-            }
-            float dpi = com.pdfedit.service.RenderLimits.cappedDpi(source.getPage(pageIndex).getCropBox(), FLAT_DPI);
-            BufferedImage sharp = renderer.renderImageWithDPI(pageIndex, dpi, ImageType.RGB);
-            BufferedImage flat = Dewarp.apply(sharp, plan.scaled((double) sharp.getHeight() / seen.getHeight(), sharp.getWidth()));
-            PDRectangle box = source.getPage(pageIndex).getCropBox();
-            try (PDDocument copy = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                PDPage page = new PDPage(new PDRectangle(box.getWidth(), box.getHeight()));
-                copy.addPage(page);
-                try (org.apache.pdfbox.pdmodel.PDPageContentStream cs = new org.apache.pdfbox.pdmodel.PDPageContentStream(copy, page)) {
-                    cs.drawImage(org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(copy, flat, 0.9f),
-                            0, 0, box.getWidth(), box.getHeight());
-                }
-                copy.save(out);
-                return out.toByteArray();
-            }
-        }
-    }
-
-    /** A photo set straight on its page: the page as a document of its own, and how far it was turned. */
-    public record Photo(byte[] pdf, double degrees, boolean cut) {
+    public record Straight(byte[] pdf, double degrees, boolean turned, boolean cut, boolean flat) {
     }
 
     /**
-     * The page set straight as a photo of a sheet (see {@link PhotoSkew}), when it is a scan and needs that; null
-     * when it does not. Turned beyond a scanner's slant on white paper, the page's drawing is turned (as
-     * {@link #straightened}); a photo lying on a desk is drawn {@link #FLAT_DPI} sharp, turned, cut to its sheet
-     * and put in as a picture on a page of its size at that sharpness.
+     * The scanned page (see {@link #isScan}) set straight; null when it is straight enough or its slant cannot be told.
+     * The page is drawn once and everything told on that picture:
+     * <ul>
+     * <li>a photo of a sheet turned further than a scanner's slant, or lying on a desk ({@link PhotoSkew});</li>
+     * <li>its lines sloping differently at the top and the bottom, as in a photo taken at a slant ({@link Dewarp});</li>
+     * <li>a sheet fed a little askew ({@link Deskew}).</li>
+     * </ul>
+     * Where turning is enough the page's drawing is turned, its picture left as it is. Otherwise the page is drawn
+     * again, as sharp as its own picture, and put in as one picture.
      */
-    public static Photo photo(byte[] pdf, int pageIndex) throws IOException {
-        try (PDDocument source = Loader.loadPDF(pdf)) {
-            if (!isScan(source, pageIndex)) {
-                return null;
-            }
-            PDFRenderer renderer = new PDFRenderer(source);
-            BufferedImage seen = renderer.renderImageWithDPI(pageIndex, PLAN_DPI, ImageType.RGB);
-            PhotoSkew.Plan plan = PhotoSkew.plan(seen);
-            if (plan == null) {
-                return null;
-            }
-            if (!plan.onDesk()) {
-                return new Photo(straightened(pdf, pageIndex, plan.angle()), plan.angle(), false);
-            }
-            float dpi = com.pdfedit.service.RenderLimits.cappedDpi(source.getPage(pageIndex).getCropBox(), FLAT_DPI);
+    public static Straight straighten(PDDocument document, int pageIndex) throws IOException {
+        PDFRenderer renderer = new PDFRenderer(document);
+        BufferedImage seen = renderer.renderImageWithDPI(pageIndex, SEEN_DPI, ImageType.RGB);
+        PDRectangle box = document.getPage(pageIndex).getCropBox();
+        PhotoSkew.Plan photo = PhotoSkew.plan(seen);
+        if (photo != null && photo.onDesk()) {
+            float dpi = redrawnDpi(document, pageIndex);
             BufferedImage sharp = renderer.renderImageWithDPI(pageIndex, dpi, ImageType.RGB);
-            BufferedImage straight = PhotoSkew.apply(sharp, plan);
-            if (straight == sharp) {
-                return null;
-            }
-            try (PDDocument copy = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                float width = straight.getWidth() * 72f / dpi;
-                float height = straight.getHeight() * 72f / dpi;
-                PDPage page = new PDPage(new PDRectangle(width, height));
-                copy.addPage(page);
-                try (PDPageContentStream cs = new PDPageContentStream(copy, page)) {
-                    cs.drawImage(org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(copy, straight, 0.9f),
-                            0, 0, width, height);
+            BufferedImage sheet = PhotoSkew.apply(sharp, photo);
+            if (sheet != sharp) {
+                // What is left is told on the sheet and done to the same picture, so that it is compressed only once.
+                BufferedImage view = scaled(sheet, SEEN_DPI / dpi);
+                Dewarp.Plan plan = Dewarp.plan(view);
+                double rest = plan != null ? 0 : angle(view);
+                if (plan != null) {
+                    sheet = laidFlat(sheet, plan, view);
+                } else if (rest != 0) {
+                    sheet = Deskew.turned(sheet, rest);
                 }
-                copy.save(out);
-                return new Photo(out.toByteArray(), plan.angle(), true);
+                return new Straight(picturePage(sheet, sheet.getWidth() * 72f / dpi, sheet.getHeight() * 72f / dpi),
+                        photo.angle() + rest, false, true, plan != null);
             }
+        }
+        double first = photo != null ? photo.angle() : 0;
+        BufferedImage view = first == 0 ? seen : Deskew.turned(seen, first);
+        Dewarp.Plan plan = Dewarp.plan(view);
+        if (plan != null) {
+            BufferedImage sharp = renderer.renderImageWithDPI(pageIndex, redrawnDpi(document, pageIndex), ImageType.RGB);
+            BufferedImage flat = laidFlat(first == 0 ? sharp : Deskew.turned(sharp, first), plan, view);
+            return new Straight(picturePage(flat, box.getWidth(), box.getHeight()), first, false, false, true);
+        }
+        double degrees = first + angle(view);
+        return degrees == 0 ? null
+                : new Straight(straightened(document, pageIndex, degrees), degrees, first == 0, false, false);
+    }
+
+    /** Degrees to turn the page, seen at {@link #SEEN_DPI}, clockwise to set it straight; 0 when it need not be. */
+    private static double angle(BufferedImage view) {
+        return Deskew.angle(scaled(view, ANGLE_DPI / SEEN_DPI));
+    }
+
+    private static BufferedImage laidFlat(BufferedImage sharp, Dewarp.Plan plan, BufferedImage view) {
+        return Dewarp.apply(sharp, plan.scaled((double) sharp.getHeight() / view.getHeight(), sharp.getWidth()));
+    }
+
+    /** The picture made smaller, each pixel the average of those it stands for. */
+    private static BufferedImage scaled(BufferedImage picture, double scale) {
+        int w = Math.max(1, (int) Math.round(picture.getWidth() * scale));
+        int h = Math.max(1, (int) Math.round(picture.getHeight() * scale));
+        BufferedImage from = picture;
+        // Halved while more than twice too big: bilinear looks at four pixels only, and would skip the thin lines.
+        while (from.getWidth() / 2 > w && from.getHeight() / 2 > h) {
+            from = drawn(from, from.getWidth() / 2, from.getHeight() / 2);
+        }
+        return drawn(from, w, h);
+    }
+
+    private static BufferedImage drawn(BufferedImage picture, int w, int h) {
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = out.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.drawImage(picture, 0, 0, w, h, null);
+        g.dispose();
+        return out;
+    }
+
+    /** How sharp to draw the page again: as sharp as the largest picture on it, within the limits. */
+    static float redrawnDpi(PDDocument document, int pageIndex) throws IOException {
+        PDPage page = document.getPage(pageIndex);
+        PDRectangle box = page.getCropBox();
+        double area = Math.max(1, (double) box.getWidth() * box.getHeight());
+        float own = (float) (Math.sqrt(mostPixels(page.getResources(), 0) / area) * 72);
+        return RenderLimits.cappedDpi(box, Math.max(MIN_REDRAWN_DPI, Math.min(MAX_REDRAWN_DPI, own)));
+    }
+
+    /** The pixels of the largest picture among the resources, those of the forms they draw included. */
+    private static long mostPixels(PDResources resources, int depth) throws IOException {
+        long most = 0;
+        if (resources == null || depth > 3) {
+            return most;
+        }
+        for (COSName name : resources.getXObjectNames()) {
+            PDXObject object = resources.getXObject(name);
+            if (object instanceof PDImageXObject image) {
+                most = Math.max(most, (long) image.getWidth() * image.getHeight());
+            } else if (object instanceof PDFormXObject form) {
+                most = Math.max(most, mostPixels(form.getResources(), depth + 1));
+            }
+        }
+        return most;
+    }
+
+    /** A document of one page, {@code width} by {@code height} points, that is the picture. */
+    private static byte[] picturePage(BufferedImage picture, float width, float height) throws IOException {
+        try (PDDocument copy = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(new PDRectangle(width, height));
+            copy.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(copy, page)) {
+                cs.drawImage(JPEGFactory.createFromImage(copy, picture, 0.9f), 0, 0, width, height);
+            }
+            copy.save(out);
+            return out.toByteArray();
         }
     }
 
@@ -142,10 +189,8 @@ public final class PageStraightener {
     }
 
     /** The page as a document of its own, turned clockwise by {@code degrees} about its middle. */
-    public static byte[] straightened(byte[] pdf, int pageIndex, double degrees) throws IOException {
-        try (PDDocument source = Loader.loadPDF(pdf);
-                PDDocument copy = new PDDocument();
-                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+    private static byte[] straightened(PDDocument source, int pageIndex, double degrees) throws IOException {
+        try (PDDocument copy = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PDPage page = copy.importPage(source.getPage(pageIndex));
             turn(copy, page, degrees);
             copy.save(out);

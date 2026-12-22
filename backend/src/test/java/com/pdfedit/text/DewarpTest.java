@@ -98,10 +98,18 @@ class DewarpTest {
         }
     }
 
+    private static PageStraightener.Straight straightened(byte[] pdf) throws Exception {
+        try (var doc = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            return PageStraightener.straighten(doc, 0);
+        }
+    }
+
     @Test
     void aScannedPageAtASlantIsMadeAFlatCopyAndAStraightOneIsNot() throws Exception {
-        byte[] flat = PageStraightener.flattened(pdfOf(slanted(page(), 2.4, -0.4)), 0);
-        assertThat(flat).isNotNull();
+        PageStraightener.Straight straight = straightened(pdfOf(slanted(page(), 2.4, -0.4)));
+        assertThat(straight).isNotNull();
+        assertThat(straight.flat()).isTrue();
+        byte[] flat = straight.pdf();
         try (var doc = org.apache.pdfbox.Loader.loadPDF(flat)) {
             assertThat(doc.getNumberOfPages()).isEqualTo(1);
             assertThat(doc.getPage(0).getMediaBox().getWidth()).isCloseTo(org.apache.pdfbox.pdmodel.common.PDRectangle.A4.getWidth(),
@@ -111,6 +119,6 @@ class DewarpTest {
                 assertThat(Math.abs(slope)).isLessThan(0.7);
             }
         }
-        assertThat(PageStraightener.flattened(pdfOf(page()), 0)).isNull();
+        assertThat(straightened(pdfOf(page()))).isNull();
     }
 }

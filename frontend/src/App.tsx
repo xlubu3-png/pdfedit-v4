@@ -1388,15 +1388,18 @@ function App() {
         </p>
       </header>
 
-      <UploadZone onFiles={handleFiles} busy={busy} />
-      <div className="start-actions">
+      <div className="start">
+        <UploadZone onFiles={handleFiles} busy={busy} />
         <button
           type="button"
+          className="new-hwp"
           onClick={() => setHwpDoc({ file: null, key: `new-${Date.now()}` })}
           disabled={busy}
           title="빈 한글 문서를 만들어 한글 편집 화면에서 엽니다. HWPX·HWP로 저장합니다 (PC 밖으로 나가지 않음)."
         >
-          <FilePen size={16} aria-hidden="true" /> 새 한글 문서
+          <FilePen size={36} aria-hidden="true" />
+          <span className="new-hwp-title">새 한글 문서</span>
+          <span className="new-hwp-hint">빈 문서를 열어 바로 작성하고 HWPX·HWP로 저장합니다</span>
         </button>
       </div>
 

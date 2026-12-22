@@ -45,6 +45,8 @@
 
 .upload-zone p {
   margin: 0 0 4px;
+  word-break: keep-all;
+  text-wrap: balance;
   color: var(--text-h);
 }
 
@@ -2252,37 +2254,53 @@ kbd {
   color: #b45309;
 }
 
-/* Under the upload box: what can be started without a file (a new Hangul document). */
-.start-actions {
+/* What can be started: files opened, or - beside it, as plain to see - a new Hangul document. */
+.start {
+  display: grid;
+  grid-template-columns: 1fr 260px;
+  gap: 16px;
+}
+
+.new-hwp {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
   gap: 8px;
-  margin: 10px 0 4px;
-}
-
-.start-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 16px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.start-actions button:hover:not(:disabled) {
-  border-color: var(--accent-border);
+  padding: 24px 20px;
+  border: 2px solid var(--accent-border);
+  border-radius: 12px;
   background: var(--accent-bg);
   color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.2s;
 }
 
-.start-actions button:disabled {
+.new-hwp-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.new-hwp-hint {
+  font-size: 13px;
+  color: var(--text);
+  word-break: keep-all;
+}
+
+.new-hwp:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.new-hwp:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+@media (max-width: 800px) {
+  .start {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 사진으로 내보내기: the kind of picture and how sharp. */

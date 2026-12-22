@@ -3,7 +3,7 @@
   app serves it itself at /hwp-studio/: no part of it, and no document, goes through an outside server.
 
     .\tools\build-hwp-studio.ps1               # the version below
-    .\tools\build-hwp-studio.ps1 -Version 0.9.2
+    .\tools\build-hwp-studio.ps1 -Version 0.9.3
 
   What it does:
     1. takes the studio's source, its bundled open-source fonts and its licences from the rhwp tag v<Version>
@@ -17,7 +17,7 @@
 
   Needs git, node/npm and network access while it runs; the app built from the result needs neither.
 #>
-param([string]$Version = '0.9.2')
+param([string]$Version = '0.9.3')
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path $PSScriptRoot -Parent

@@ -1,4 +1,4 @@
-import { NUMBER } from './tableGrid'
+import { cellNumber } from './tableGrid'
 import type { Sheet, SheetCell } from './tableGrid'
 
 /**
@@ -72,7 +72,7 @@ export function toBook(sheets: { name: string; sheet: Sheet }[], name: string): 
       const r1 = cell.row + Math.max(1, cell.rowSpan)
       const c1 = cell.col + Math.max(1, cell.colSpan)
       const text = cell.lines.join('\n')
-      const numeric = text !== '' && NUMBER.test(text)
+      const number = cellNumber(text)
       for (let r = cell.row; r < r1; r++) {
         for (let c = cell.col; c < c1; c++) {
           const b = cell.borders
@@ -89,11 +89,11 @@ export function toBook(sheets: { name: string; sheet: Sheet }[], name: string): 
             ...(Object.keys(bd).length > 0 ? { bd } : {}),
             ...(cell.bold ? { bl: 1 } : {}),
             ...(cell.fill ? { bg: { rgb: `#${cell.fill}` } } : {}),
-            ...(numeric && text.includes(',') ? { n: { pattern: text.includes('.') ? '#,##0.00' : '#,##0' } } : {}),
+            ...(number?.pattern ? { n: { pattern: number.pattern } } : {}),
           }
           const first = r === cell.row && c === cell.col
           put(r, c, {
-            ...(first && text !== '' ? { v: numeric ? Number(text.replace(/,/g, '')) : text } : {}),
+            ...(first && text !== '' ? { v: number ? number.value : text } : {}),
             ...(first && cell.formula ? { f: `=${cell.formula}` } : {}),
             s: style,
           })
@@ -121,9 +121,15 @@ export function toBook(sheets: { name: string; sheet: Sheet }[], name: string): 
 /** A number as the sheet writes it: with thousands separators when its cell shows them. */
 function numberText(value: number, pattern: string | undefined): string {
   if (!Number.isFinite(value)) return ''
-  if (!pattern || !pattern.includes(',')) return String(value)
+  if (!pattern || !(pattern.includes(',') || pattern.includes('△'))) return String(value)
   const decimals = /\.(0+)/.exec(pattern)?.[1].length ?? 0
-  return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+  const minus = value < 0 && pattern.includes('△')
+  const digits = (minus ? -value : value).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+    useGrouping: pattern.includes(','),
+  })
+  return minus ? `△${digits}` : digits
 }
 
 /** The workbook, as the screen gives it back, as sheets for the app's xlsx writer. */

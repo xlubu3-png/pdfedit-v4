@@ -57,6 +57,20 @@ describe('sheetsToXlsx', () => {
     expect(styles).toContain('numFmtId="3"')
     expect(styles).toContain('<top style="thin">')
   })
+
+  it('writes △ amounts as minus numbers shown with their △, and leaves ▲ as text', async () => {
+    const cell = (row: number, text: string) => ({ row, col: 0, rowSpan: 1, colSpan: 1, lines: [text], borders: null, align: 'right' as const, size: 10 })
+    const files = await unzip(
+      sheetsToXlsx([{ name: '1쪽', sheet: { widths: [60], heights: [20, 20, 20], cells: [cell(0, '△1,500,000'), cell(1, '▲3,000'), cell(2, '△ 2.5')] } }]),
+    )
+    const xml = files.get('xl/worksheets/sheet1.xml')!
+    expect(xml).toMatch(/<c r="A1" s="\d+"><v>-1500000<\/v><\/c>/)
+    expect(xml).toContain('>▲3,000</t>')
+    expect(xml).toMatch(/<c r="A3" s="\d+"><v>-2.5<\/v><\/c>/)
+    const styles = files.get('xl/styles.xml')!
+    expect(styles).toContain('<numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0;&quot;△&quot;#,##0"/>')
+    expect(styles).toContain('<xf numFmtId="164"')
+  })
 })
 
 describe('helpers', () => {

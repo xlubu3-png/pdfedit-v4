@@ -604,6 +604,24 @@ function cellLines(cell: TableCell): string[] {
 /** A number as a spreadsheet reads it ("1,234", "-5.5"); anything else is kept as text so it is not made a date. */
 export const NUMBER = /^[-+]?(\d{1,3}(,\d{3})+|0|[1-9]\d*)(\.\d+)?$/
 
+/**
+ * The value of a cell a spreadsheet takes as a number, and how it is shown (no pattern: as it comes); null for text.
+ * "△1,234", as accounts write a minus, is -1234 shown with its △ again. "▲" is left as text: it is a minus in some
+ * tables and a rise in others.
+ */
+export function cellNumber(text: string): { value: number; pattern?: string } | null {
+  const minus = /^△\s*(?=\d)/.exec(text)
+  const digits = minus ? text.slice(minus[0].length) : text
+  if (!NUMBER.test(digits)) return null
+  const value = Number(digits.replace(/,/g, ''))
+  if (minus) {
+    const decimals = digits.split('.')[1]
+    const shown = (digits.includes(',') ? '#,##0' : '0') + (decimals ? `.${'0'.repeat(decimals.length)}` : '')
+    return { value: value === 0 ? 0 : -value, pattern: `${shown};"△"${shown}` }
+  }
+  return digits.includes(',') ? { value, pattern: digits.includes('.') ? '#,##0.00' : '#,##0' } : { value }
+}
+
 function cellAlign(cell: TableCell): 'left' | 'center' | 'right' {
   if (cell.align) return cell.align
   if (cell.texts.length === 0) return 'left'

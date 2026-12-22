@@ -1,4 +1,4 @@
-import { NUMBER } from './tableGrid'
+import { cellNumber } from './tableGrid'
 import type { Sheet } from './tableGrid'
 
 /**
@@ -88,12 +88,16 @@ interface Look {
   border: { top: boolean; right: boolean; bottom: boolean; left: boolean }
   align: 'left' | 'center' | 'right'
   wrap: boolean
-  /** Built-in number format: 0 general, 3 "#,##0", 4 "#,##0.00". */
-  numFmt: number
+  /** How a number is shown ("#,##0"); general when left out. */
+  numFmt?: string
   bold?: boolean
   /** Background, "RRGGBB". */
   fill?: string
 }
+
+/** Excel's own number formats of those used here; any other is listed in the workbook, numbered from 164. */
+const BUILT_IN_FORMATS: Record<string, number> = { '#,##0': 3, '#,##0.00': 4 }
+const FIRST_OWN_FORMAT = 164
 
 /** The workbook's fonts, borders and cell formats, each made once and shared. */
 class Styles {
@@ -101,6 +105,7 @@ class Styles {
   private fills: string[] = []
   private borders: string[] = ['0000']
   private xfs: string[] = ['']
+  private formats: string[] = []
   private looks = new Map<string, number>()
 
   index(look: Look): number {
@@ -122,9 +127,18 @@ class Styles {
     const borderKey = [b.left, b.right, b.top, b.bottom].map((x) => (x ? '1' : '0')).join('')
     let border = this.borders.indexOf(borderKey)
     if (border < 0) border = this.borders.push(borderKey) - 1
+    let format = 0
+    if (look.numFmt) {
+      format = BUILT_IN_FORMATS[look.numFmt] ?? 0
+      if (!format) {
+        let own = this.formats.indexOf(look.numFmt)
+        if (own < 0) own = this.formats.push(look.numFmt) - 1
+        format = FIRST_OWN_FORMAT + own
+      }
+    }
     const alignment = `<alignment horizontal="${look.align}" vertical="center"${look.wrap ? ' wrapText="1"' : ''}/>`
     const xf =
-      `<xf numFmtId="${look.numFmt}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0" applyNumberFormat="1" ` +
+      `<xf numFmtId="${format}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0" applyNumberFormat="1" ` +
       `applyFont="1"${fill > 0 ? ' applyFill="1"' : ''} applyBorder="1" applyAlignment="1">${alignment}</xf>`
     const id = this.xfs.push(xf) - 1
     this.looks.set(key, id)
@@ -143,9 +157,13 @@ class Styles {
       .map((k) => `<border>${side('left', k[0])}${side('right', k[1])}${side('top', k[2])}${side('bottom', k[3])}<diagonal/></border>`)
       .join('')
     const xfs = this.xfs.map((xf) => xf || '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>').join('')
+    const formats = this.formats
+      .map((code, i) => `<numFmt numFmtId="${FIRST_OWN_FORMAT + i}" formatCode="${escape(code)}"/>`)
+      .join('')
     return (
       XML_HEAD +
       `<styleSheet xmlns="${MAIN}">` +
+      (formats ? `<numFmts count="${this.formats.length}">${formats}</numFmts>` : '') +
       `<fonts count="${this.fonts.length}">${fonts}</fonts>` +
       `<fills count="${this.fills.length + 2}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills}</fills>` +
       `<borders count="${this.borders.length}">${borders}</borders>` +
@@ -179,7 +197,7 @@ function worksheet(sheet: Sheet, styles: Styles): string {
     const r1 = Math.min(cell.row + cell.rowSpan, sheet.heights.length)
     const c1 = Math.min(cell.col + cell.colSpan, sheet.widths.length)
     const text = cell.lines.join('\n')
-    const numeric = text !== '' && NUMBER.test(text)
+    const number = cellNumber(text)
     for (let r = cell.row; r < r1; r++) {
       for (let c = cell.col; c < c1; c++) {
         const b = cell.borders
@@ -194,11 +212,11 @@ function worksheet(sheet: Sheet, styles: Styles): string {
           align: cell.align,
           // Text in a table wraps inside its cell; text outside the tables runs on over the empty cells beside it.
           wrap: cell.borders !== null || cell.lines.length > 1,
-          numFmt: numeric && text.includes(',') ? (text.includes('.') ? 4 : 3) : 0,
+          ...(number?.pattern ? { numFmt: number.pattern } : {}),
           ...(cell.bold ? { bold: true } : {}),
           ...(cell.fill ? { fill: cell.fill } : {}),
         })
-        put(r, c, style, r === cell.row && c === cell.col ? cellValue(text, numeric, cell.formula) : '/>')
+        put(r, c, style, r === cell.row && c === cell.col ? cellValue(text, number?.value ?? null, cell.formula) : '/>')
       }
     }
     if (r1 - cell.row > 1 || c1 - cell.col > 1) {
@@ -233,15 +251,15 @@ function worksheet(sheet: Sheet, styles: Styles): string {
 }
 
 /** The rest of a `<c` element: a number as a number ("44,060" → 44060), anything else as text; empty when blank. */
-function cellValue(text: string, numeric: boolean, formula?: string): string {
+function cellValue(text: string, value: number | null, formula?: string): string {
   if (formula) {
     // The formula with its last result; Excel works it out again when the file is opened.
     const f = `<f>${escape(formula)}</f>`
-    if (numeric) return `>${f}<v>${Number(text.replace(/,/g, ''))}</v></c>`
+    if (value !== null) return `>${f}<v>${value}</v></c>`
     return text === '' ? `>${f}</c>` : ` t="str">${f}<v>${escape(text)}</v></c>`
   }
   if (text === '') return '/>'
-  if (numeric) return `><v>${Number(text.replace(/,/g, ''))}</v></c>`
+  if (value !== null) return `><v>${value}</v></c>`
   return ` t="inlineStr"><is><t xml:space="preserve">${escape(text)}</t></is></c>`
 }
 

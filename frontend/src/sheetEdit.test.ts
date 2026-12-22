@@ -21,6 +21,13 @@ describe('the sheets handed to 표 다듬기 and taken back', () => {
     expect(fromBook(toBook([{ name: '1쪽', sheet }], '견적서'))).toEqual([{ name: '1쪽', sheet }])
   })
 
+  it('keep △ amounts: minus numbers there, written with △ when they come back', () => {
+    const minus: Sheet = { ...sheet, cells: sheet.cells.map((c) => (c.row === 2 && c.col === 2 ? { ...c, lines: ['△220,300'] } : c)) }
+    const book = toBook([{ name: '1쪽', sheet: minus }], '견적서')
+    expect(book.sheets.s1.cellData[2][2].v).toBe(-220300)
+    expect(fromBook(book)).toEqual([{ name: '1쪽', sheet: minus }])
+  })
+
   it('go over with numbers as numbers, merges, borders all round a merged cell, and widths in pixels', () => {
     const s = toBook([{ name: '1쪽', sheet }], '견적서').sheets.s1
     expect(s.cellData[1][2].v).toBe(220300)

@@ -311,6 +311,8 @@ public final class OcrEngine implements AutoCloseable {
             }
         }
 
+        BufferedImage[] afterMarks = rereadMarked(image, boxes, reads);
+        rereadAmounts(image, boxes, reads, afterMarks);
         rereadDecimals(image, boxes, reads);
 
         List<float[]> allBoxes = new ArrayList<>(boxes);
@@ -717,6 +719,167 @@ public final class OcrEngine implements AutoCloseable {
                 }
             }
             undotted = still;
+        }
+    }
+
+    /** A line that may be an amount with a mark before it: the reader makes a letter or a digit of the mark, or nothing. */
+    private static final java.util.regex.Pattern MAYBE_MARKED = java.util.regex.Pattern.compile("^\\D{0,2}\\d.*");
+    /** A number read again must be read nearly as surely as before. */
+    private static final float REREAD_TOLERANCE = 0.05f;
+
+    /** Left out by the line's box, a mark is looked for this many of its heights to its left. */
+    private static final double MARK_REACH = 1.5;
+
+    /**
+     * Amounts with a △ or ▲ before them ({@link Amounts#leadingTriangle}): the rest of the line is read again without
+     * the mark, which may have been read as a digit, and the mark put before it. A box that left the mark out is made
+     * to take it in.
+     *
+     * @return for each line the picture of what follows its mark; null for a line without one
+     */
+    private BufferedImage[] rereadMarked(BufferedImage image, List<float[]> boxes, Read[] reads) throws OrtException {
+        BufferedImage[] after = new BufferedImage[reads.length];
+        List<Integer> marked = new ArrayList<>();
+        List<Amounts.Triangle> marks = new ArrayList<>();
+        List<float[]> marksBoxes = new ArrayList<>();
+        List<int[]> crops = new ArrayList<>();
+        List<int[]> sizes = new ArrayList<>();
+        List<Way> ways = new ArrayList<>();
+        List<BufferedImage> rests = new ArrayList<>();
+        for (int k = 0; k < reads.length; k++) {
+            Read r = reads[k];
+            if (r == null || r.orientation() != null || r.score() < MIN_SCORE || !MAYBE_MARKED.matcher(r.text().strip()).matches()) {
+                continue;
+            }
+            float[] box = boxes.get(k);
+            BufferedImage crop = crop(image, box);
+            Amounts.Triangle mark = Amounts.leadingTriangle(crop);
+            if (mark == null && Amounts.digit(r.text().strip().charAt(0))) {
+                box = reachingLeft(boxes, k);
+                if (box != null) {
+                    crop = crop(image, box);
+                    mark = Amounts.leadingTriangle(crop);
+                }
+            }
+            if (mark == null || mark.x1() + 1 >= crop.getWidth() - crop.getHeight() / 2) {
+                continue;
+            }
+            BufferedImage rest = afterMark(crop, mark);
+            marked.add(k);
+            marks.add(mark);
+            marksBoxes.add(box);
+            rests.add(rest);
+            addCrop(crops, sizes, ways, rest, new Way(k, Way.ACROSS, null));
+        }
+        if (marked.isEmpty()) {
+            return after;
+        }
+        Read[] again = new Read[crops.size()];
+        recognize(crops, sizes, again);
+        for (int i = 0; i < again.length; i++) {
+            int k = marked.get(i);
+            Read rest = again[i];
+            if (rest == null || !Amounts.followsMark(reads[k].text(), rest.text())
+                    || (rest.score() < reads[k].score() - REREAD_TOLERANCE && !reads[k].text().strip().endsWith(rest.text()))) {
+                continue;
+            }
+            Amounts.Triangle mark = marks.get(i);
+            int height = rests.get(i).getHeight();
+            int margin = markMargin(height);
+            float restWidth = rests.get(i).getWidth();
+            float width = mark.x1() + 1 - margin + restWidth;
+            float[] at = new float[rest.centers().length + 1];
+            at[0] = (mark.x0() + mark.x1()) / 2f / width;
+            for (int c = 1; c < at.length; c++) {
+                at[c] = Math.max(at[0], (mark.x1() + 1 - margin + rest.centers()[c - 1] * restWidth) / width);
+            }
+            after[k] = rests.get(i);
+            boxes.set(k, marksBoxes.get(i));
+            reads[k] = new Read(mark.mark() + rest.text(), rest.score(), at, null);
+        }
+        return after;
+    }
+
+    /** Paper left of the number once its mark is gone: read right from the picture's edge it is read less surely. */
+    private static int markMargin(int height) {
+        return Math.max(3, height / 6);
+    }
+
+    /** The line's picture from behind the mark on, with a margin of paper. */
+    private static BufferedImage afterMark(BufferedImage crop, Amounts.Triangle mark) {
+        int cut = mark.x1() + 1;
+        int margin = markMargin(crop.getHeight());
+        BufferedImage rest = new BufferedImage(crop.getWidth() - cut + margin, crop.getHeight(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = rest.createGraphics();
+        g.setColor(new Color(mark.paper(), mark.paper(), mark.paper()));
+        g.fillRect(0, 0, rest.getWidth(), rest.getHeight());
+        g.drawImage(crop, margin - cut, 0, null);
+        g.fillRect(0, 0, margin, rest.getHeight());
+        g.dispose();
+        return rest;
+    }
+
+    /** The line's box with a mark's room to its left; null when another line is there, or the page ends. */
+    private static float[] reachingLeft(List<float[]> boxes, int k) {
+        float[] b = boxes.get(k);
+        double width = Math.hypot(b[2] - b[0], b[3] - b[1]);
+        double height = Math.hypot(b[6] - b[0], b[7] - b[1]);
+        double reach = height * MARK_REACH;
+        if (width < 1 || Math.min(b[0], b[6]) < reach) {
+            return null;
+        }
+        float dx = (float) ((b[2] - b[0]) / width * reach);
+        float dy = (float) ((b[3] - b[1]) / width * reach);
+        float[] wide = {b[0] - dx, b[1] - dy, b[2], b[3], b[4], b[5], b[6] - dx, b[7] - dy};
+        for (int j = 0; j < boxes.size(); j++) {
+            float[] o = boxes.get(j);
+            if (j != k && Math.max(o[2], o[4]) > Math.min(wide[0], wide[6]) && Math.min(o[0], o[6]) < Math.min(b[0], b[6])
+                    && Math.max(o[5], o[7]) > b[1] + height * 0.2 && Math.min(o[1], o[3]) < b[1] + height * 0.8) {
+                return null;
+            }
+        }
+        return wide;
+    }
+
+    /** Amounts whose thousands separators are out of place are read again laid out wider ({@link Amounts#regrouped}). */
+    private void rereadAmounts(BufferedImage image, List<float[]> boxes, Read[] reads, BufferedImage[] afterMarks)
+            throws OrtException {
+        List<Integer> wrong = new ArrayList<>();
+        for (int k = 0; k < reads.length; k++) {
+            Read r = reads[k];
+            if (r != null && r.orientation() == null && r.score() >= MIN_SCORE
+                    && Amounts.misgrouped(r.text().substring(afterMarks[k] != null ? 1 : 0))) {
+                wrong.add(k);
+            }
+        }
+        for (double stretch : NUMBER_STRETCH) {
+            if (wrong.isEmpty()) {
+                return;
+            }
+            List<int[]> crops = new ArrayList<>();
+            List<int[]> sizes = new ArrayList<>();
+            List<Way> ways = new ArrayList<>();
+            for (int k : wrong) {
+                BufferedImage number = afterMarks[k] != null ? afterMarks[k] : crop(image, boxes.get(k));
+                addCrop(crops, sizes, ways, scaled(number, (int) Math.round(number.getWidth() * stretch), number.getHeight()),
+                        new Way(k, Way.ACROSS, null));
+            }
+            Read[] again = new Read[crops.size()];
+            recognize(crops, sizes, again);
+            List<Integer> still = new ArrayList<>();
+            for (int i = 0; i < again.length; i++) {
+                int k = wrong.get(i);
+                String mark = reads[k].text().substring(0, afterMarks[k] != null ? 1 : 0);
+                String fixed = again[i] != null && again[i].score() >= reads[k].score() - REREAD_TOLERANCE
+                        ? Amounts.regrouped(reads[k].text().substring(mark.length()), again[i].text()) : null;
+                if (fixed == null) {
+                    still.add(k);
+                } else {
+                    String text = mark + fixed;
+                    reads[k] = new Read(text, reads[k].score(), spread(text.length()), null);
+                }
+            }
+            wrong = still;
         }
     }
 

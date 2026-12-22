@@ -88,7 +88,7 @@ public final class PageStraightener {
     /**
      * The page set straight as a photo of a sheet (see {@link PhotoSkew}), when it is a scan and needs that; null
      * when it does not. Turned beyond a scanner's slant on white paper, the page's drawing is turned (as
-     * {@link #straightened}); a photo lying on a desk is drawn {@link #FLAT_DPI} sharp, turned, cut to its writing
+     * {@link #straightened}); a photo lying on a desk is drawn {@link #FLAT_DPI} sharp, turned, cut to its sheet
      * and put in as a picture on a page of its size at that sharpness.
      */
     public static Photo photo(byte[] pdf, int pageIndex) throws IOException {

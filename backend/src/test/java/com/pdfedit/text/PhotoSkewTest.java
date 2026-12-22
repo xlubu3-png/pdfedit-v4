@@ -51,7 +51,7 @@ class PhotoSkewTest {
         assertThat(plan.onDesk()).isTrue();
         assertThat(plan.angle()).isCloseTo(15, within(0.5));
         BufferedImage straight = PhotoSkew.apply(photo, plan);
-        // Cut to the writing: far smaller than the canvas the turn needed.
+        // Cut to the sheet: far smaller than the canvas the turn needed.
         assertThat(straight.getWidth()).isLessThan(700);
         assertThat(straight.getHeight()).isLessThan(1100);
         // Set straight, Deskew finds nothing more to turn.
@@ -97,5 +97,58 @@ class PhotoSkewTest {
     @Test
     void leavesAPageOnItsSideToTheWayUpReading() {
         assertThat(PhotoSkew.plan(receipt(90, 255))).isNull();
+    }
+
+    /** A form (its frame far wider than its writing) on a desk, turned {@code degrees} anticlockwise. */
+    private static BufferedImage form(double degrees) {
+        BufferedImage picture = new BufferedImage(1240, 1754, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = picture.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(new Color(60, 60, 60));
+        g.fillRect(0, 0, 1240, 1754);
+        g.setTransform(AffineTransform.getRotateInstance(Math.toRadians(-degrees), 620, 877));
+        g.setColor(new Color(235, 233, 228));
+        g.fillRect(220, 300, 800, 1130);
+        g.setColor(new Color(30, 30, 30));
+        g.setStroke(new java.awt.BasicStroke(3));
+        g.drawRect(260, 340, 720, 1050);
+        for (int y = 460; y < 1390; y += 40) {
+            g.drawLine(260, y, 980, y);
+        }
+        g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 22));
+        for (int r = 0; r < 12; r++) {
+            g.drawString("항목 " + r + " 내용 확인 바랍니다", 420, 490 + r * 40);
+        }
+        g.dispose();
+        return picture;
+    }
+
+    @Test
+    void keepsTheWholeSheetNotOnlyItsWriting() {
+        for (double degrees : new double[] {0, 12}) {
+            BufferedImage photo = form(degrees);
+
+            BufferedImage straight = PhotoSkew.apply(photo, PhotoSkew.plan(photo));
+
+            // The sheet is 800 x 1130 (its writing alone about 260 x 470), a strip of desk left round it.
+            assertThat(straight.getWidth()).as("width at %s", degrees).isBetween(800, 920);
+            assertThat(straight.getHeight()).as("height at %s", degrees).isBetween(1130, 1250);
+        }
+    }
+
+    @Test
+    void leavesADarkScreenshotWhole() {
+        BufferedImage screen = new BufferedImage(1600, 900, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = screen.createGraphics();
+        g.setColor(new Color(30, 30, 30));
+        g.fillRect(0, 0, 1600, 900);
+        g.setColor(new Color(220, 220, 220));
+        g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 24));
+        for (int r = 0; r < 14; r++) {
+            g.drawString("화면 캡처 " + r + " dark mode text line", 100, 150 + r * 40);
+        }
+        g.dispose();
+
+        assertThat(PhotoSkew.plan(screen)).isNull();
     }
 }

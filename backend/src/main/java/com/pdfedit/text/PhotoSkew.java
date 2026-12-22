@@ -17,7 +17,8 @@ import java.util.Arrays;
  * matter), long blobs (the paper's edge against the desk, long rules, a pattern on the desk) are left out - letters
  * are small - and the lines' way is looked for all the way round, -90 to 90 degrees. A slant within Deskew's range is
  * left to it, and a page lying on its side (about 90) to the way-up reading; only a slant beyond it, or one Deskew
- * could not tell on a desk, is turned. A photo on a desk is then cut to its writing.
+ * could not tell on a desk, is turned. A photo on a desk is then cut to its sheet: never to the writing alone, which
+ * left a form's borders and its empty columns out.
  * <p>
  * After kordoc's ocr/deskew.ts {@code straightenPhoto} (4.25.34; MIT, Copyright (c) 2026 chrisryugj).
  */
@@ -42,7 +43,11 @@ public final class PhotoSkew {
     private static final int DESK = 150;
     /** At least this many of the four sides must be desk: a scanner leaves a black edge on one side or two. */
     private static final int DESK_SIDES = 3;
-    /** The writing must fill less than this share of the picture for it to be cut out. */
+    /** The sheet is a bright patch at least this share of the picture (a dark screenshot has only bright letters) ... */
+    private static final double SHEET_MIN_AREA = 0.1;
+    /** ... that fills at least this share of its box, set straight. */
+    private static final double SHEET_MIN_FILL = 0.6;
+    /** The sheet must fill less than this share of the picture for it to be cut out. */
     private static final double CROP_MAX_AREA = 0.7;
 
     private PhotoSkew() {
@@ -50,7 +55,7 @@ public final class PhotoSkew {
 
     /**
      * What to do with a photo: turn it clockwise by {@code angle} (0: not at all) on a canvas wide enough to keep its
-     * corners, then, when it lies on a desk, cut it to its writing.
+     * corners, then, when it lies on a desk, cut it to its sheet.
      */
     public record Plan(double angle, boolean onDesk) {
     }
@@ -67,7 +72,8 @@ public final class PhotoSkew {
         if (turn && a > Deskew.MAX_DEGREES + 1 && w.gainNear < BEYOND_GAIN) {
             turn = false;
         }
-        boolean onDesk = onDesk(image);
+        double tilt = turn ? w.angle : 0;
+        boolean onDesk = onDesk(image) && sheet(image, tilt) != null;
         // Within the range only on a desk: a white scan is Deskew's (a two-column exam page was turned 1.06 degrees).
         if (turn && a <= Deskew.MAX_DEGREES && !onDesk) {
             turn = false;
@@ -91,13 +97,13 @@ public final class PhotoSkew {
         return new Plan(turn ? Math.round(w.angle * 100) / 100.0 : 0, onDesk);
     }
 
-    /** The photo set straight as {@code plan} says: turned, and on a desk cut to its writing. */
+    /** The photo set straight as {@code plan} says: turned, and on a desk cut to its sheet. */
     public static BufferedImage apply(BufferedImage image, Plan plan) {
         BufferedImage turned = plan.angle() == 0 ? image : turnedWhole(image, plan.angle());
         if (!plan.onDesk()) {
             return turned;
         }
-        Rectangle crop = writing(image, plan.angle(), turned.getWidth(), turned.getHeight());
+        Rectangle crop = crop(image, plan.angle(), turned.getWidth(), turned.getHeight());
         if (crop == null) {
             return turned;
         }
@@ -118,9 +124,9 @@ public final class PhotoSkew {
 
     /**
      * Ink by a threshold that follows the picture: a point clearly darker than the average round it (a window a
-     * fiftieth of the long side), the long blobs left out.
+     * fiftieth of the long side), the long blobs left out unless {@code longToo}.
      */
-    private static Ink ink(BufferedImage image) {
+    private static Ink ink(BufferedImage image, boolean longToo) {
         int step = Math.max(1, (int) Math.ceil(Math.max(image.getWidth(), image.getHeight()) / (double) LONG));
         int sw = image.getWidth() / step;
         int sh = image.getHeight() / step;
@@ -210,7 +216,7 @@ public final class PhotoSkew {
                     stack[top++] = i + sw;
                 }
             }
-            if (maxX - minX > longest || maxY - minY > longest) {
+            if (!longToo && (maxX - minX > longest || maxY - minY > longest)) {
                 continue;
             }
             for (int k = 0; k < len; k++) {
@@ -223,7 +229,7 @@ public final class PhotoSkew {
     }
 
     static Wide wide(BufferedImage image) {
-        Ink ink = ink(image);
+        Ink ink = ink(image, false);
         if (ink.n < MIN_POINTS) {
             return new Wide(0, 1, 1, 0);
         }
@@ -347,44 +353,172 @@ public final class PhotoSkew {
     }
 
     /**
-     * The writing's bounds (its ink, the outermost 0.2 % left out) with a margin, on the picture turned by
-     * {@code degrees} onto a canvas {@code outW} by {@code outH}; null when it fills most of it anyway. The ink is
-     * found on the picture as it was and carried over: on the turned one the white corners against the desk were ink.
+     * The sheet's bright points, when the picture shows a sheet on something darker; null when it does not. Bright is
+     * told from dark by Otsu's threshold, and the desk is the dark reached from the picture's edges: what is dark
+     * inside the sheet (a table's lines, which part it into cells) is the sheet's. The largest patch that is not desk
+     * must be large and fill its box, set straight. All such points are given, not the patch's alone: a dark band
+     * across the sheet parts it in two.
      */
-    static Rectangle writing(BufferedImage image, double degrees, int outW, int outH) {
-        Ink ink = ink(image);
-        if (ink.n < MIN_POINTS) {
-            return null;
+    private static Ink sheet(BufferedImage image, double degrees) {
+        int step = Math.max(1, (int) Math.ceil(Math.max(image.getWidth(), image.getHeight()) / (double) LONG));
+        int w = image.getWidth() / step;
+        int h = image.getHeight() / step;
+        int[] luma = new int[w * h];
+        int[] histogram = new int[256];
+        long total = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int p = image.getRGB(x * step, y * step);
+                int v = (((p >> 16) & 0xff) * 299 + ((p >> 8) & 0xff) * 587 + (p & 0xff) * 114) / 1000;
+                luma[y * w + x] = v;
+                histogram[v]++;
+                total += v;
+            }
         }
+        int threshold = 0;
+        double most = -1;
+        long below = 0;
+        long sumBelow = 0;
+        for (int v = 0; v < 255; v++) {
+            below += histogram[v];
+            sumBelow += (long) v * histogram[v];
+            long above = luma.length - below;
+            if (below == 0 || above == 0) {
+                continue;
+            }
+            double apart = (double) sumBelow / below - (double) (total - sumBelow) / above;
+            double between = (double) below * above * apart * apart;
+            if (between > most) {
+                most = between;
+                threshold = v;
+            }
+        }
+        int[] stack = new int[luma.length];
+        int top = 0;
+        boolean[] desk = new boolean[luma.length];
+        for (int i = 0; i < luma.length; i++) {
+            int x = i % w;
+            int y = i / w;
+            if ((x == 0 || y == 0 || x == w - 1 || y == h - 1) && luma[i] <= threshold) {
+                desk[i] = true;
+                stack[top++] = i;
+            }
+        }
+        while (top > 0) {
+            int i = stack[--top];
+            for (int k : around(i, w, h)) {
+                if (k >= 0 && !desk[k] && luma[k] <= threshold) {
+                    desk[k] = true;
+                    stack[top++] = k;
+                }
+            }
+        }
+        double[] xs = new double[luma.length];
+        double[] ys = new double[luma.length];
+        int n = 0;
+        for (int i = 0; i < luma.length; i++) {
+            if (!desk[i]) {
+                xs[n] = i % w - w / 2.0;
+                ys[n] = i / w - h / 2.0;
+                n++;
+            }
+        }
+        // The largest patch, and how much of its box (set straight) it fills.
         double r = Math.toRadians(degrees);
         double c = Math.cos(r);
         double s = Math.sin(r);
-        double cx = (image.getWidth() - 1) / 2.0;
-        double cy = (image.getHeight() - 1) / 2.0;
-        double ox = (outW - 1) / 2.0;
-        double oy = (outH - 1) / 2.0;
+        boolean[] seen = new boolean[luma.length];
+        int largest = 0;
+        double fill = 0;
+        for (int start = 0; start < luma.length; start++) {
+            if (seen[start] || desk[start]) {
+                continue;
+            }
+            int size = 0;
+            double[] box = {Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+            stack[top++] = start;
+            seen[start] = true;
+            while (top > 0) {
+                int i = stack[--top];
+                int x = i % w;
+                int y = i / w;
+                size++;
+                double tx = c * x - s * y;
+                double ty = s * x + c * y;
+                box[0] = Math.min(box[0], tx);
+                box[1] = Math.min(box[1], ty);
+                box[2] = Math.max(box[2], tx);
+                box[3] = Math.max(box[3], ty);
+                for (int k : around(i, w, h)) {
+                    if (k >= 0 && !seen[k] && !desk[k]) {
+                        seen[k] = true;
+                        stack[top++] = k;
+                    }
+                }
+            }
+            if (size > largest) {
+                largest = size;
+                fill = size / ((box[2] - box[0] + 1) * (box[3] - box[1] + 1));
+            }
+        }
+        return largest >= luma.length * SHEET_MIN_AREA && fill >= SHEET_MIN_FILL ? new Ink(xs, ys, n, step, w, h) : null;
+    }
+
+    /** The points left, right, above and below (-1 where the picture ends). */
+    private static int[] around(int i, int w, int h) {
+        int x = i % w;
+        int y = i / w;
+        return new int[] {x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1};
+    }
+
+    /**
+     * What to cut out of the picture turned by {@code degrees} onto a canvas {@code outW} by {@code outH}: the sheet
+     * and all that is drawn (borders too, which show a part of the sheet lying in shadow), with a small margin; null
+     * when no sheet is seen or it fills most of the picture anyway. Found on the picture as it was and carried over:
+     * the turned one's white corners would be taken for paper.
+     */
+    static Rectangle crop(BufferedImage image, double degrees, int outW, int outH) {
+        Ink sheet = sheet(image, degrees);
+        if (sheet == null) {
+            return null;
+        }
+        double[] box = bounds(sheet, image, degrees, outW, outH);
+        Ink drawn = ink(image, true);
+        if (drawn.n >= MIN_POINTS) {
+            double[] also = bounds(drawn, image, degrees, outW, outH);
+            box = new double[] {Math.min(box[0], also[0]), Math.min(box[1], also[1]), Math.max(box[2], also[2]),
+                    Math.max(box[3], also[3])};
+        }
+        double mx = Math.max(8, (box[2] - box[0]) * 0.01) + sheet.step;
+        double my = Math.max(8, (box[3] - box[1]) * 0.01) + sheet.step;
+        int x0 = (int) Math.max(0, Math.floor(box[0] - mx));
+        int y0 = (int) Math.max(0, Math.floor(box[1] - my));
+        int x1 = (int) Math.min(outW, Math.ceil(box[2] + mx));
+        int y1 = (int) Math.min(outH, Math.ceil(box[3] + my));
+        if (x1 <= x0 || y1 <= y0 || (double) (x1 - x0) * (y1 - y0) > (double) outW * outH * CROP_MAX_AREA) {
+            return null;
+        }
+        return new Rectangle(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    /** The points' bounds (left, top, right, bottom) on the turned canvas, the outermost 0.2 % (specks) left out. */
+    private static double[] bounds(Ink ink, BufferedImage image, double degrees, int outW, int outH) {
+        double r = Math.toRadians(degrees);
+        double c = Math.cos(r);
+        double s = Math.sin(r);
         double[] px = new double[ink.n];
         double[] py = new double[ink.n];
         for (int k = 0; k < ink.n; k++) {
-            double sx = (ink.xs[k] + ink.w / 2.0 + 0.5) * ink.step - cx;
-            double sy = (ink.ys[k] + ink.h / 2.0 + 0.5) * ink.step - cy;
-            px[k] = c * sx - s * sy + ox;
-            py[k] = s * sx + c * sy + oy;
+            double sx = (ink.xs[k] + ink.w / 2.0 + 0.5) * ink.step - (image.getWidth() - 1) / 2.0;
+            double sy = (ink.ys[k] + ink.h / 2.0 + 0.5) * ink.step - (image.getHeight() - 1) / 2.0;
+            px[k] = c * sx - s * sy + (outW - 1) / 2.0;
+            py[k] = s * sx + c * sy + (outH - 1) / 2.0;
         }
         Arrays.sort(px);
         Arrays.sort(py);
         int lo = (int) Math.floor(ink.n * 0.002);
         int hi = Math.min(ink.n - 1, (int) Math.ceil(ink.n * 0.998));
-        double mx = Math.max(16, (px[hi] - px[lo]) * 0.06);
-        double my = Math.max(16, (py[hi] - py[lo]) * 0.04);
-        int x0 = (int) Math.max(0, Math.floor(px[lo] - mx - ink.step));
-        int y0 = (int) Math.max(0, Math.floor(py[lo] - my - ink.step));
-        int x1 = (int) Math.min(outW, Math.ceil(px[hi] + mx + ink.step));
-        int y1 = (int) Math.min(outH, Math.ceil(py[hi] + my + ink.step));
-        if (x1 <= x0 || y1 <= y0 || (double) (x1 - x0) * (y1 - y0) > (double) outW * outH * CROP_MAX_AREA) {
-            return null;
-        }
-        return new Rectangle(x0, y0, x1 - x0, y1 - y0);
+        return new double[] {px[lo], py[lo], px[hi], py[hi]};
     }
 
     /** The picture turned clockwise by {@code degrees} about its middle onto a canvas that keeps its corners, on white. */

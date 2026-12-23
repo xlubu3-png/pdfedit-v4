@@ -6,7 +6,6 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -22,6 +21,7 @@ import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.util.Matrix;
 
+import com.pdfedit.service.PdfSource;
 import com.pdfedit.service.RenderLimits;
 
 /**
@@ -178,7 +178,11 @@ public final class PageStraightener {
      * which an uploaded document has baked into its drawing (PageRotationBaker) before it is edited.
      */
     public static byte[] quarterTurned(byte[] pdf, int pageIndex, int quarter) throws IOException {
-        try (PDDocument source = Loader.loadPDF(pdf);
+        return quarterTurned(PdfSource.of(pdf), pageIndex, quarter);
+    }
+
+    public static byte[] quarterTurned(PdfSource pdf, int pageIndex, int quarter) throws IOException {
+        try (PDDocument source = pdf.open();
                 PDDocument copy = new PDDocument();
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PDPage page = copy.importPage(source.getPage(pageIndex));

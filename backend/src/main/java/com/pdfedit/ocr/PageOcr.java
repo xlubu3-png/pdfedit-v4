@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.rendering.ImageType;
@@ -21,6 +20,7 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import com.pdfedit.service.PdfSource;
 import com.pdfedit.dto.TextRunDto;
 import com.pdfedit.service.PageEdits;
 import com.pdfedit.service.TextEditService;
@@ -93,10 +93,14 @@ public class PageOcr implements DisposableBean {
      *              the quarter turns that set it upright ({@link Result#turn}) instead
      */
     public Result recognize(byte[] pdf, int pageIndex, boolean wayUp) throws IOException {
+        return recognize(PdfSource.of(pdf), pageIndex, wayUp);
+    }
+
+    public Result recognize(PdfSource pdf, int pageIndex, boolean wayUp) throws IOException {
         long start = System.nanoTime();
         BufferedImage picture;
         PDRectangle crop;
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        try (PDDocument doc = pdf.open()) {
             crop = doc.getPage(pageIndex).getCropBox();
             picture = new PDFRenderer(doc).renderImageWithDPI(pageIndex, DPI, ImageType.RGB);
         }
@@ -150,9 +154,13 @@ public class PageOcr implements DisposableBean {
      * reader tells from its lines; 0 when it is upright or cannot be told.
      */
     public int uprightTurn(byte[] pdf, int pageIndex) throws IOException {
+        return uprightTurn(PdfSource.of(pdf), pageIndex);
+    }
+
+    public int uprightTurn(PdfSource pdf, int pageIndex) throws IOException {
         long t0 = System.nanoTime();
         BufferedImage picture;
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        try (PDDocument doc = pdf.open()) {
             picture = new PDFRenderer(doc).renderImageWithDPI(pageIndex, ORIENT_DPI, ImageType.RGB);
         }
         long t1 = System.nanoTime();
@@ -213,12 +221,16 @@ public class PageOcr implements DisposableBean {
      * the page's turn (upright, or tilted), whose picture is not a plain strip.
      */
     public List<OcrEngine.Candidate> candidates(byte[] pdf, int pageIndex, OcrText line) throws IOException {
+        return candidates(PdfSource.of(pdf), pageIndex, line);
+    }
+
+    public List<OcrEngine.Candidate> candidates(PdfSource pdf, int pageIndex, OcrText line) throws IOException {
         if (line.orientation() != null) {
             return List.of();
         }
         BufferedImage picture;
         PDRectangle crop;
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        try (PDDocument doc = pdf.open()) {
             crop = doc.getPage(pageIndex).getCropBox();
             picture = new PDFRenderer(doc).renderImageWithDPI(pageIndex, DPI, ImageType.RGB);
         }

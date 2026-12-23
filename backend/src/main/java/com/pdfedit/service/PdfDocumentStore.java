@@ -252,6 +252,25 @@ public class PdfDocumentStore {
         return content;
     }
 
+    /**
+     * The document to read a page or two from: a big one that is not in memory is read from its file and not taken
+     * into memory for it.
+     */
+    public PdfSource source(String documentId) {
+        Entry entry = require(documentId);
+        if (entry.content == null) {
+            var file = savedFile(documentId);
+            try {
+                if (file.isPresent() && Files.size(file.get()) > KEEP_IN_MEMORY_BYTES) {
+                    return PdfSource.of(file.get());
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("Cannot read the saved document " + documentId, e);
+            }
+        }
+        return PdfSource.of(getContent(documentId));
+    }
+
     public DocumentInfo getInfo(String documentId) {
         Entry entry = require(documentId);
         return new DocumentInfo(entry.fileName, entry.pageCount);
@@ -530,6 +549,7 @@ public class PdfDocumentStore {
     @Scheduled(fixedRate = 60 * 1000L)
     void releaseIdle() {
         releaseIdleContent(CONTENT_IDLE);
+        stillRead.forEach(this::deletePdf);
     }
 
     @Scheduled(fixedRate = 10 * 60 * 1000L)
@@ -601,10 +621,27 @@ public class PdfDocumentStore {
             for (String imageId : savedImageIds(documentId)) {
                 Files.deleteIfExists(imagePath(documentId, imageId));
             }
-            Files.deleteIfExists(pdfPath(documentId));
+            // First what makes it a document again at the next start: the PDF itself may still be read from.
             Files.deleteIfExists(metaPath(documentId));
         } catch (IOException e) {
             log.warn("Could not delete the expired document {}: {}", documentId, e.toString());
+        }
+        deletePdf(pdfPath(documentId));
+    }
+
+    /** Files Windows would not delete while a page was being read from them; tried again every minute. */
+    private final java.util.Set<Path> stillRead = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private void deletePdf(Path file) {
+        try {
+            Files.deleteIfExists(file);
+            stillRead.remove(file);
+        } catch (IOException e) {
+            if (stillRead.add(file)) {
+                log.info("A deleted document's file is still being read, deleted later: {}", e.toString());
+                // The app may be closed before the next try.
+                file.toFile().deleteOnExit();
+            }
         }
     }
 

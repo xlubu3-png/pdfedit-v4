@@ -3,7 +3,6 @@ package com.pdfedit.controller;
 import java.io.IOException;
 import java.util.List;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.springframework.http.MediaType;
@@ -60,7 +59,7 @@ public class TextEditController {
             pageWarmer.read(documentId, pageIndex);
             pageWarmer.around(documentId, pageIndex, store.getInfo(documentId).pageCount());
         }
-        return textEditService.describePage(store.getContent(documentId), pageIndex,
+        return textEditService.describePage(store.source(documentId), pageIndex,
                 store.pageEditsSnapshot(documentId, pageIndex));
     }
 
@@ -70,7 +69,7 @@ public class TextEditController {
      */
     @GetMapping("/rulings")
     public RulingLines.Lines rulings(@PathVariable String documentId, @PathVariable int pageIndex) throws IOException {
-        try (PDDocument document = Loader.loadPDF(store.getContent(documentId))) {
+        try (PDDocument document = store.source(documentId).open()) {
             if (pageIndex < 0 || pageIndex >= document.getNumberOfPages()) {
                 throw new InvalidEditException("페이지 번호가 잘못되었습니다.");
             }
@@ -98,7 +97,7 @@ public class TextEditController {
 
     @GetMapping("/size")
     public PageSize size(@PathVariable String documentId, @PathVariable int pageIndex) throws IOException {
-        try (PDDocument document = Loader.loadPDF(store.getContent(documentId))) {
+        try (PDDocument document = store.source(documentId).open()) {
             if (pageIndex < 0 || pageIndex >= document.getNumberOfPages()) {
                 throw new InvalidEditException("페이지 번호가 잘못되었습니다.");
             }
@@ -136,7 +135,7 @@ public class TextEditController {
     @PutMapping("/text-edits")
     public ResponseEntity<Void> saveEdits(@PathVariable String documentId, @PathVariable int pageIndex,
             @RequestBody List<TextEditItem> items) throws IOException {
-        textEditService.recordEdits(store.getContent(documentId), pageIndex,
+        textEditService.recordEdits(store.source(documentId), pageIndex,
                 store.pageEdits(documentId, pageIndex), items);
         store.persist(documentId);
         return ResponseEntity.noContent().build();
@@ -147,7 +146,7 @@ public class TextEditController {
     public ResponseEntity<Void> saveAddedTexts(@PathVariable String documentId, @PathVariable int pageIndex,
             @RequestBody List<AddedText> boxes) throws IOException {
         store.setAddedTexts(documentId, pageIndex,
-                textEditService.checkAdded(store.getContent(documentId), pageIndex, boxes));
+                textEditService.checkAdded(store.source(documentId), pageIndex, boxes));
         return ResponseEntity.noContent().build();
     }
 
@@ -161,7 +160,7 @@ public class TextEditController {
     @GetMapping(value = "/preview", produces = {MediaType.IMAGE_PNG_VALUE, MediaType.IMAGE_JPEG_VALUE})
     public ResponseEntity<byte[]> preview(@PathVariable String documentId, @PathVariable int pageIndex,
             @RequestParam(defaultValue = "150") int dpi) throws IOException {
-        byte[] picture = textEditService.renderPreview(store.getContent(documentId), pageIndex,
+        byte[] picture = textEditService.renderPreview(store.source(documentId), pageIndex,
                 store.pageEditsSnapshot(documentId, pageIndex), Math.max(72, Math.min(300, dpi)));
         boolean jpeg = picture.length > 2 && (picture[0] & 0xff) == 0xff && (picture[1] & 0xff) == 0xd8;
         return ResponseEntity.ok().contentType(jpeg ? MediaType.IMAGE_JPEG : MediaType.IMAGE_PNG).body(picture);

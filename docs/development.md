@@ -13,7 +13,7 @@
   - `com.pdfedit.text` — 텍스트 런 추출(`TextExtraction`), 덮개 영역 계산(`VerticalBounds`), 글꼴 매칭(`FontMatcher`), 설치된 글꼴 색인(`SystemFonts`)
   - `com.pdfedit.text.RunPainter` — 수정한 줄을 원본 글리프 그대로 다시 그림(부분 서식의 굵게·색·크기·밑줄 포함)
   - `com.pdfedit.ocr` — 스캔한 쪽의 글자 인식: PaddleOCR PP-OCRv5 모델(`src/main/resources/ocr`, 한국어)을 ONNX Runtime
-    1.31로 Java에서 직접 돌림(`OcrEngine`, Python 불필요), 쪽 단위 인식(`PageOcr`), 내보낼 때 보이지 않는 글자층(`OcrTextLayer`)
+    1.32로 Java에서 직접 돌림(`OcrEngine`, Python 불필요), 쪽 단위 인식(`PageOcr`), 내보낼 때 보이지 않는 글자층(`OcrTextLayer`)
   - `com.pdfedit.service.TextEditService` — 텍스트 수정 기록·미리보기·PDF에 굽기
   - `com.pdfedit.service.ImageDrawing` / `controller.ImageController` — 페이지에 넣는 그림(올리기·검사·PDF에 그리기)
   - `com.pdfedit.service.PdfExportService` — 페이지 조립(순서·회전) + 페이지별 텍스트 수정 반영

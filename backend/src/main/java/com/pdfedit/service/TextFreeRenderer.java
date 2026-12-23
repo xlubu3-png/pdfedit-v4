@@ -9,7 +9,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.contentstream.operator.OperatorName;
 import org.apache.pdfbox.cos.COSBase;
@@ -38,8 +37,8 @@ final class TextFreeRenderer {
     private TextFreeRenderer() {
     }
 
-    static BufferedImage render(byte[] pdf, int pageIndex, float scale) throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+    static BufferedImage render(PdfSource pdf, int pageIndex, float scale) throws IOException {
+        try (PDDocument doc = pdf.open()) {
             PDPage page = doc.getPage(pageIndex);
             Set<Object> done = Collections.newSetFromMap(new IdentityHashMap<>());
             writeWithoutText(doc, page, tokensWithoutText(new PDFStreamParser(page)));

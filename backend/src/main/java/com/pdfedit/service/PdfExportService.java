@@ -9,7 +9,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -99,7 +98,7 @@ public class PdfExportService {
 
                 PageEdits edits = store.pageEditsSnapshot(spec.documentId(), spec.pageIndex());
                 if (!edits.isEmpty()) {
-                    textEditService.applyEdits(source, store.getContent(spec.documentId()), spec.pageIndex(), output,
+                    textEditService.applyEdits(source, store.source(spec.documentId()), spec.pageIndex(), output,
                             imported, edits, fonts, spec.documentId());
                 }
                 // After the edits, so that what an edit put inside an area is taken out as well.
@@ -168,7 +167,7 @@ public class PdfExportService {
 
     private PDDocument loadSource(String documentId) {
         try {
-            return Loader.loadPDF(store.getContent(documentId));
+            return store.source(documentId).open();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

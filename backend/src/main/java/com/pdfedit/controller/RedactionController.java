@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -91,7 +90,7 @@ public class RedactionController {
             }
         }
         for (Map.Entry<String, List<Integer>> document : pagesByDocument.entrySet()) {
-            try (PDDocument doc = Loader.loadPDF(store.getContent(document.getKey()))) {
+            try (PDDocument doc = store.source(document.getKey()).open()) {
                 for (int pageIndex : document.getValue()) {
                     // Besides the page's own text: what text recognition read off a scan (but not the lines
                     // rewritten as text boxes) and what the text boxes put on the page say.

@@ -10,7 +10,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.stereotype.Service;
 
@@ -47,7 +46,7 @@ public class TextSearchService {
         Pattern pattern = pattern(query, matchCase);
         List<FindMatch> found = new ArrayList<>();
         for (Map.Entry<String, Set<Integer>> doc : byDocument(pages).entrySet()) {
-            try (PDDocument pdf = Loader.loadPDF(store.getContent(doc.getKey()))) {
+            try (PDDocument pdf = store.source(doc.getKey()).open()) {
                 for (int pageIndex : doc.getValue()) {
                     Map<Integer, RunEdit> edits = store.pageEditsSnapshot(doc.getKey(), pageIndex).runs();
                     List<TextRun> runs = TextExtraction.extractRuns(pdf, pageIndex);
@@ -92,12 +91,12 @@ public class TextSearchService {
         List<PageSpec> changedPages = new ArrayList<>();
 
         for (Map.Entry<String, Set<Integer>> doc : byDocument(pages).entrySet()) {
-            byte[] content = store.getContent(doc.getKey());
+            PdfSource content = store.source(doc.getKey());
             for (int pageIndex : doc.getValue()) {
                 Map<Integer, RunEdit> existing = store.pageEditsSnapshot(doc.getKey(), pageIndex).runs();
                 List<TextEditItem> items = new ArrayList<>();
                 int pageReplacements = 0;
-                try (PDDocument pdf = Loader.loadPDF(content)) {
+                try (PDDocument pdf = content.open()) {
                     List<TextRun> runs = TextExtraction.extractRuns(pdf, pageIndex);
                     for (int i = 0; i < runs.size(); i++) {
                         RunEdit before = existing.get(i);

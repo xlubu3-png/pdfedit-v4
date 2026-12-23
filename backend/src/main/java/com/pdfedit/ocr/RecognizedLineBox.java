@@ -16,7 +16,6 @@ import java.util.concurrent.Executors;
 
 import javax.imageio.ImageIO;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -29,6 +28,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
+import com.pdfedit.service.PdfSource;
 import com.pdfedit.service.PageNotEditableException;
 import com.pdfedit.text.AddedText;
 import com.pdfedit.text.FontMatcher;
@@ -167,7 +167,7 @@ public class RecognizedLineBox implements DisposableBean {
      */
     private final java.util.Deque<Waiting> waiting = new java.util.ArrayDeque<>();
 
-    private record Waiting(byte[] pdf, int pageIndex, List<OcrText> lines, String key) {
+    private record Waiting(PdfSource pdf, int pageIndex, List<OcrText> lines, String key) {
     }
 
     /** Tells pages' fonts in the background, one page at a time. */
@@ -183,6 +183,10 @@ public class RecognizedLineBox implements DisposableBean {
      * it compares a dozen faces over several of its lines, which takes a few seconds.
      */
     public void prepare(byte[] pdf, int pageIndex, List<OcrText> pageLines) {
+        prepare(PdfSource.of(pdf), pageIndex, pageLines);
+    }
+
+    public void prepare(PdfSource pdf, int pageIndex, List<OcrText> pageLines) {
         List<OcrText> samples = samples(pageLines);
         if (samples.isEmpty()) {
             return;
@@ -212,7 +216,7 @@ public class RecognizedLineBox implements DisposableBean {
         if (next == null) {
             return;
         }
-        try (PDDocument doc = Loader.loadPDF(next.pdf())) {
+        try (PDDocument doc = next.pdf().open()) {
             PDPage page = doc.getPage(next.pageIndex());
             if (page.getRotation() % 360 == 0) {
                 pageFont(next.pdf(), new PDFRenderer(doc), next.pageIndex(), page.getCropBox(), next.lines(),
@@ -233,15 +237,14 @@ public class RecognizedLineBox implements DisposableBean {
     }
 
     /** What a page's font is remembered by: the document (roughly), the page and the lines that tell it. */
-    private static String pageKey(byte[] pdf, int pageIndex, List<OcrText> samples) {
-        return pageIndex + ":" + pdf.length + ":" + java.util.Arrays.hashCode(
-                java.util.Arrays.copyOf(pdf, Math.min(pdf.length, 4096))) + ":" + samples.hashCode();
+    private static String pageKey(PdfSource pdf, int pageIndex, List<OcrText> samples) {
+        return pageIndex + ":" + pdf.fingerprint() + ":" + samples.hashCode();
     }
 
     /** Whether page {@code pageIndex}'s font is told or being told (for tests). */
     boolean prepared(byte[] pdf, int pageIndex, List<OcrText> pageLines) {
         synchronized (pageFonts) {
-            return pageFonts.containsKey(pageKey(pdf, pageIndex, samples(pageLines)));
+            return pageFonts.containsKey(pageKey(PdfSource.of(pdf), pageIndex, samples(pageLines)));
         }
     }
 
@@ -286,7 +289,11 @@ public class RecognizedLineBox implements DisposableBean {
      *                  usually set in one font (so rows of one table are not each rewritten in another)
      */
     public AddedText of(byte[] pdf, int pageIndex, OcrText line, List<OcrText> pageLines) throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        return of(PdfSource.of(pdf), pageIndex, line, pageLines);
+    }
+
+    public AddedText of(PdfSource pdf, int pageIndex, OcrText line, List<OcrText> pageLines) throws IOException {
+        try (PDDocument doc = pdf.open()) {
             PDPage page = doc.getPage(pageIndex);
             if (page.getRotation() % 360 != 0) {
                 throw new PageNotEditableException("회전된 페이지의 글자는 고쳐 쓸 수 없습니다.");
@@ -635,7 +642,7 @@ public class RecognizedLineBox implements DisposableBean {
      * average; bold when their strokes are clearly heavier than its plain ones; the sizes they are set at and the
      * colour they are redrawn in (the middle one). Kept for the page's next rewrites.
      */
-    private PageFont pageFont(byte[] pdf, PDFRenderer renderer, int pageIndex, PDRectangle crop,
+    private PageFont pageFont(PdfSource pdf, PDFRenderer renderer, int pageIndex, PDRectangle crop,
             List<OcrText> pageLines, List<SystemFonts.Face> faces) throws IOException {
         List<OcrText> samples = samples(pageLines);
         if (samples.isEmpty()) {

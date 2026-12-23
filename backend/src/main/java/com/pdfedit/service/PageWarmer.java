@@ -117,7 +117,7 @@ public class PageWarmer implements DisposableBean {
             String documentId = next.substring(0, slash);
             int page = Integer.parseInt(next.substring(slash + 1));
             try {
-                textEditService.describePage(store.getContent(documentId), page,
+                textEditService.describePage(store.source(documentId), page,
                         store.pageEditsSnapshot(documentId, page));
             } catch (Exception | LinkageError e) {
                 // The document went away, or the page cannot be read: the editor will say so if it is opened.

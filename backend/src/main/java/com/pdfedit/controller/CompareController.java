@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntFunction;
 
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -63,8 +62,8 @@ public class CompareController {
         if (infoA.pageCount() > MAX_PAGES || infoB.pageCount() > MAX_PAGES) {
             throw new InvalidEditException("비교는 " + MAX_PAGES + "쪽 이하인 문서끼리만 할 수 있습니다.");
         }
-        try (PDDocument a = Loader.loadPDF(store.getContent(request.a()));
-                PDDocument b = Loader.loadPDF(store.getContent(request.b()))) {
+        try (PDDocument a = store.source(request.a()).open();
+                PDDocument b = store.source(request.b()).open()) {
             // Scanned pages compare by what text recognition read off them.
             DocumentComparer.Comparison result = DocumentComparer.compare(a, b, recognized(request.a()),
                     recognized(request.b()));
@@ -80,7 +79,7 @@ public class CompareController {
     @GetMapping("/compare/visual")
     public VisualResult visual(@RequestParam String a, @RequestParam int pageA, @RequestParam String b,
             @RequestParam int pageB) throws IOException {
-        try (PDDocument docA = Loader.loadPDF(store.getContent(a)); PDDocument docB = Loader.loadPDF(store.getContent(b))) {
+        try (PDDocument docA = store.source(a).open(); PDDocument docB = store.source(b).open()) {
             List<TextLines.Area> areas = VisualDiff.areas(docA, pageA, docB, pageB);
             return areas == null ? new VisualResult(false, List.of()) : new VisualResult(true, areas);
         }

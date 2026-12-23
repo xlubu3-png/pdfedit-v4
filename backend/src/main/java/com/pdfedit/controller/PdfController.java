@@ -45,6 +45,7 @@ import com.pdfedit.service.PdfProtector;
 import com.pdfedit.service.PdfUnlocker;
 import com.pdfedit.service.PdfDocumentStore;
 import com.pdfedit.service.PdfExportService;
+import com.pdfedit.service.PdfSource;
 import com.pdfedit.service.PdfThumbnailService;
 import com.pdfedit.service.TextEditService;
 import com.pdfedit.text.PageStraightener;
@@ -219,7 +220,7 @@ public class PdfController {
             throw new InvalidEditException("없는 페이지는 복제할 수 없습니다.");
         }
         byte[] content;
-        try (PDDocument source = Loader.loadPDF(store.getContent(documentId));
+        try (PDDocument source = store.source(documentId).open();
                 PDDocument copy = new PDDocument();
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             copy.importPage(source.getPage(pageIndex));
@@ -263,13 +264,13 @@ public class PdfController {
         if (pageIndex < 0 || pageIndex >= info.pageCount()) {
             throw new InvalidEditException("없는 페이지는 바로잡을 수 없습니다.");
         }
-        byte[] pdf = store.getContent(documentId);
+        PdfSource pdf = store.source(documentId);
         long t0 = System.nanoTime();
         long t1;
         int quarter = 0;
         byte[] upright = null;
         PageStraightener.Straight straight;
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        try (PDDocument doc = pdf.open()) {
             if (!PageStraightener.isScan(doc, pageIndex)) {
                 return new StraightenResponse(null, 0, 0);
             }
@@ -341,7 +342,7 @@ public class PdfController {
             }
             return thumbnailService.renderThumbnail(store.getContent(documentId), pageIndex, shown);
         }
-        byte[] content = store.getContent(documentId);
+        PdfSource content = store.source(documentId);
         byte[] page = textEditService.buildSinglePage(content, pageIndex, edits);
         if (!redactions.isEmpty()) {
             // The areas only painted: the real redaction is done on export.

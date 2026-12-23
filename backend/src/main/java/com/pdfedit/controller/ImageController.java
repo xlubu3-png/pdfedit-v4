@@ -61,7 +61,7 @@ public class ImageController {
     @PutMapping("/pages/{pageIndex}/added-images")
     public ResponseEntity<Void> saveAddedImages(@PathVariable String documentId, @PathVariable int pageIndex,
             @RequestBody List<AddedImage> boxes) throws IOException {
-        List<AddedImage> checked = textEditService.checkImages(store.getContent(documentId), pageIndex, boxes);
+        List<AddedImage> checked = textEditService.checkImages(store.source(documentId), pageIndex, boxes);
         for (AddedImage box : checked) {
             if (store.imageBytes(documentId, box.imageId()) == null) {
                 throw new InvalidEditException("올리지 않은 그림이 들어 있습니다. 그림을 다시 올려 주세요.");

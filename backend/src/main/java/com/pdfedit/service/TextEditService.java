@@ -137,7 +137,11 @@ public class TextEditService {
     }
 
     public PageTextDto describePage(byte[] pdf, int pageIndex, PageEdits saved) throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        return describePage(PdfSource.of(pdf), pageIndex, saved);
+    }
+
+    public PageTextDto describePage(PdfSource pdf, int pageIndex, PageEdits saved) throws IOException {
+        try (PDDocument doc = pdf.open()) {
             PDPage page = doc.getPage(pageIndex);
             PDRectangle crop = page.getCropBox();
             boolean rotated = isRotated(page);
@@ -218,7 +222,12 @@ public class TextEditService {
      */
     public void recordEdits(byte[] pdf, int pageIndex, Map<Integer, RunEdit> pageEdits, List<TextEditItem> items)
             throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        recordEdits(PdfSource.of(pdf), pageIndex, pageEdits, items);
+    }
+
+    public void recordEdits(PdfSource pdf, int pageIndex, Map<Integer, RunEdit> pageEdits, List<TextEditItem> items)
+            throws IOException {
+        try (PDDocument doc = pdf.open()) {
             if (isRotated(doc.getPage(pageIndex))) {
                 throw new PageNotEditableException("회전된 페이지는 텍스트 편집을 지원하지 않습니다.");
             }
@@ -295,7 +304,11 @@ public class TextEditService {
      * @return the boxes, unchanged, ready to store
      */
     public List<AddedText> checkAdded(byte[] pdf, int pageIndex, List<AddedText> boxes) throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        return checkAdded(PdfSource.of(pdf), pageIndex, boxes);
+    }
+
+    public List<AddedText> checkAdded(PdfSource pdf, int pageIndex, List<AddedText> boxes) throws IOException {
+        try (PDDocument doc = pdf.open()) {
             if (isRotated(doc.getPage(pageIndex))) {
                 throw new PageNotEditableException("회전된 페이지에는 텍스트를 추가할 수 없습니다.");
             }
@@ -364,7 +377,11 @@ public class TextEditService {
     }
 
     public byte[] buildSinglePage(byte[] pdf, int pageIndex, PageEdits edits) throws IOException {
-        try (PDDocument src = Loader.loadPDF(pdf);
+        return buildSinglePage(PdfSource.of(pdf), pageIndex, edits);
+    }
+
+    public byte[] buildSinglePage(PdfSource pdf, int pageIndex, PageEdits edits) throws IOException {
+        try (PDDocument src = pdf.open();
                 PDDocument out = new PDDocument()) {
             PDPage imported = out.importPage(src.getPage(pageIndex));
             if (!edits.isEmpty()) {
@@ -390,11 +407,15 @@ public class TextEditService {
 
     /** The preview at another resolution: a zoomed-in editor asks for more pixels so the page stays sharp. */
     public byte[] renderPreview(byte[] pdf, int pageIndex, PageEdits edits, int dpi) throws IOException {
+        return renderPreview(PdfSource.of(pdf), pageIndex, edits, dpi);
+    }
+
+    public byte[] renderPreview(PdfSource pdf, int pageIndex, PageEdits edits, int dpi) throws IOException {
         byte[] singlePage = edits.isEmpty() ? null : buildSinglePage(pdf, pageIndex, edits);
-        try (PDDocument doc = Loader.loadPDF(singlePage != null ? singlePage : pdf)) {
+        try (PDDocument doc = singlePage != null ? Loader.loadPDF(singlePage) : pdf.open()) {
             int renderIndex = singlePage != null ? 0 : pageIndex;
             float shownDpi = RenderLimits.cappedDpi(doc.getPage(renderIndex).getCropBox(), dpi);
-            BufferedImage image = new PDFRenderer(doc).renderImageWithDPI(renderIndex, shownDpi);
+            BufferedImage image = new ScreenRenderer(doc).renderImageWithDPI(renderIndex, shownDpi);
             return photographic(image) ? jpeg(image) : quickPng(image);
         }
     }
@@ -485,7 +506,7 @@ public class TextEditService {
      * @param fontScope distinguishes source documents sharing one {@link FontCache}: the same font
      *                  name in two documents can be two different embedded fonts
      */
-    public void applyEdits(PDDocument srcDoc, byte[] srcPdf, int pageIndex, PDDocument outDoc, PDPage outPage,
+    public void applyEdits(PDDocument srcDoc, PdfSource srcPdf, int pageIndex, PDDocument outDoc, PDPage outPage,
             PageEdits edits, FontCache fonts, String fontScope) throws IOException {
         PageExtraction extraction = TextExtraction.extractWithOps(srcDoc, pageIndex);
         List<TextRun> allRuns = extraction.runs();
@@ -544,7 +565,11 @@ public class TextEditService {
 
     /** Checks the picture boxes submitted for a page and returns them, ready to store. */
     public List<AddedImage> checkImages(byte[] pdf, int pageIndex, List<AddedImage> boxes) throws IOException {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
+        return checkImages(PdfSource.of(pdf), pageIndex, boxes);
+    }
+
+    public List<AddedImage> checkImages(PdfSource pdf, int pageIndex, List<AddedImage> boxes) throws IOException {
+        try (PDDocument doc = pdf.open()) {
             if (isRotated(doc.getPage(pageIndex))) {
                 throw new PageNotEditableException("회전된 페이지에는 그림을 넣을 수 없습니다.");
             }
@@ -1387,7 +1412,7 @@ public class TextEditService {
     }
 
     /** The page drawn without its text, or null when that is not possible (the cover then falls back to a flat box). */
-    private static BufferedImage textFree(byte[] pdf, int pageIndex) {
+    private static BufferedImage textFree(PdfSource pdf, int pageIndex) {
         try {
             return TextFreeRenderer.render(pdf, pageIndex, BACKDROP_SCALE);
         } catch (IOException | RuntimeException e) {

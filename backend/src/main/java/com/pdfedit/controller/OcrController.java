@@ -63,7 +63,7 @@ public class OcrController {
     public OcrResponse recognize(@PathVariable String documentId, @PathVariable int pageIndex,
             @RequestParam(defaultValue = "false") boolean wayUp) throws IOException {
         checkPage(documentId, pageIndex);
-        byte[] pdf = store.getContent(documentId);
+        com.pdfedit.service.PdfSource pdf = store.source(documentId);
         PageOcr.Result result = pageOcr.recognize(pdf, pageIndex, wayUp);
         if (result.turn() != 0) {
             // Not upright: nothing kept; the screen turns the page (straighten with this turn) and reads it again.
@@ -79,7 +79,7 @@ public class OcrController {
     public OcrResponse recognized(@PathVariable String documentId, @PathVariable int pageIndex) {
         checkPage(documentId, pageIndex);
         List<OcrText> lines = store.ocr(documentId, pageIndex);
-        lineBox.prepare(store.getContent(documentId), pageIndex, lines);
+        lineBox.prepare(store.source(documentId), pageIndex, lines);
         return new OcrResponse(lines, 0, 0);
     }
 
@@ -95,7 +95,7 @@ public class OcrController {
         if (line < 0 || line >= lines.size()) {
             throw new InvalidEditException("인식한 글자 줄을 찾지 못했습니다. 글자 인식을 다시 해 주세요.");
         }
-        return lineBox.of(store.getContent(documentId), pageIndex, lines.get(line), lines);
+        return lineBox.of(store.source(documentId), pageIndex, lines.get(line), lines);
     }
 
     /** What a recognized line should say instead of what recognition read off it. */
@@ -141,7 +141,7 @@ public class OcrController {
         if (line < 0 || line >= lines.size()) {
             throw new InvalidEditException("인식한 글자 줄을 찾지 못했습니다. 글자 인식을 다시 해 주세요.");
         }
-        return pageOcr.candidates(store.getContent(documentId), pageIndex, lines.get(line));
+        return pageOcr.candidates(store.source(documentId), pageIndex, lines.get(line));
     }
 
     /** Drops what was recognized: the page is exported as a plain picture again. */

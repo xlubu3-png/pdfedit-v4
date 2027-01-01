@@ -8,13 +8,20 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -43,6 +50,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>The release is the only source trusted: the download address must lie under the repository's own
  * release downloads, the file must match the hash the release publishes, and the browser never says what to
  * download - it only asks for "the update that was found".
+ *
+ * <p>With a public key built in ({@code app.update.public-key}) the installer must also be signed with its private
+ * key, which is not in the release: whoever can replace the release's files can replace the hash, not the signature.
  */
 @Service
 public class UpdateService {
@@ -59,9 +69,9 @@ public class UpdateService {
     private static final Pattern INSTALLER_NAME = Pattern.compile("(?i)^WINTECH_PDF_Setup_[A-Za-z0-9._-]*\\.exe$");
     private static final Pattern SHA256 = Pattern.compile("(?i)\\b([0-9a-f]{64})\\b");
 
-    /** What is needed to install a release: where it is, what it must hash to. */
+    /** What is needed to install a release: where it is, what it must hash to, where its signature is (or null). */
     record Candidate(String tag, String version, String releaseUrl, String notes, String fileName, String url,
-                     String sha256) {
+                     String sha256, String signatureUrl) {
     }
 
     /** Starts the downloaded installer. */
@@ -76,6 +86,8 @@ public class UpdateService {
     private final String currentVersion;
     private final String apiBase;
     private final String downloadPrefix;
+    /** Base64 of the key the installers are signed with; empty = updates are checked by their hash only. */
+    private final String publicKey;
     private final String repo;
     private final HttpClient http;
     private final InstallerLauncher launcher;
@@ -96,19 +108,21 @@ public class UpdateService {
             @Value("${app.update.repo:xlubu3-png/pdfedit-v4}") String repo,
             @Value("${app.update.api-base:https://api.github.com}") String apiBase,
             @Value("${app.update.download-prefix:}") String downloadPrefix,
+            @Value("${app.update.public-key:}") String publicKey,
             ConfigurableApplicationContext context) {
-        this(enabled, currentVersion, repo, apiBase, downloadPrefix, UpdateService::startAndReopen,
+        this(enabled, currentVersion, repo, apiBase, downloadPrefix, publicKey, UpdateService::startAndReopen,
                 () -> quitApp(context), Path.of(System.getProperty("java.io.tmpdir"), "WINTECH_PDF_update"));
     }
 
     UpdateService(boolean enabled, String currentVersion, String repo, String apiBase, String downloadPrefix,
-            InstallerLauncher launcher, Runnable quit, Path downloadDir) {
+            String publicKey, InstallerLauncher launcher, Runnable quit, Path downloadDir) {
         this.enabled = enabled;
         this.currentVersion = currentVersion;
         this.repo = repo;
         this.apiBase = apiBase.endsWith("/") ? apiBase.substring(0, apiBase.length() - 1) : apiBase;
         this.downloadPrefix = downloadPrefix == null || downloadPrefix.isBlank()
                 ? "https://github.com/" + repo + "/releases/download/" : downloadPrefix;
+        this.publicKey = publicKey == null ? "" : publicKey.strip();
         this.http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL)
                 .connectTimeout(Duration.ofSeconds(5)).build();
         this.launcher = launcher;
@@ -266,8 +280,15 @@ public class UpdateService {
                 }
             }
         }
+        String signatureUrl = null;
+        for (JsonNode asset : assets) {
+            if (asset.path("name").asString("").equalsIgnoreCase(name + ".sig")) {
+                signatureUrl = asset.path("browser_download_url").asString("");
+                break;
+            }
+        }
         return new Candidate(tag, tag.replaceFirst("^[vV]", ""), release.path("html_url").asString(""),
-                release.path("body").asString(""), name, url, sha);
+                release.path("body").asString(""), name, url, sha, signatureUrl);
     }
 
     private String fetchHash(String url) {
@@ -325,6 +346,8 @@ public class UpdateService {
             throw new UpdateFailedException("릴리스에 검증용 해시(SHA-256)가 없어 설치하지 않았습니다.");
         }
         try {
+            // Before the installer: what cannot be installed is not worth a download of over 100 MB.
+            String signature = publicKey.isEmpty() ? null : fetchSignature(found);
             Files.createDirectories(downloadDir);
             Path target = downloadDir.resolve(found.fileName());
             Path partial = downloadDir.resolve(found.fileName() + ".part");
@@ -346,6 +369,11 @@ public class UpdateService {
                 Files.deleteIfExists(partial);
                 throw new UpdateFailedException("내려받은 파일이 릴리스의 검증값과 다릅니다. 설치하지 않았습니다.");
             }
+            if (signature != null && !signed(publicKey, signature, actual, found.fileName())) {
+                Files.deleteIfExists(partial);
+                log.warn("The installer {} is not signed with this app's key", found.url());
+                throw new UpdateFailedException("설치 파일의 서명이 맞지 않습니다. 설치하지 않았습니다.");
+            }
             Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING);
             return target;
         } catch (IOException e) {
@@ -354,6 +382,45 @@ public class UpdateService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new UpdateFailedException("업데이트가 중단되었습니다.", e);
+        }
+    }
+
+    /**
+     * The text of the release's signature file. The signature covers the installer's name, so a name of another
+     * version than the release's is refused here: an old signed installer cannot be passed off as a new version.
+     */
+    private String fetchSignature(Candidate found) throws IOException, InterruptedException {
+        if (found.signatureUrl() == null || !allowed(found.signatureUrl())) {
+            throw new UpdateFailedException("릴리스에 서명이 없어 설치하지 않았습니다.");
+        }
+        if (!found.fileName().equalsIgnoreCase("WINTECH_PDF_Setup_" + found.version() + ".exe")) {
+            throw new UpdateFailedException("설치 파일과 릴리스의 버전이 다릅니다. 설치하지 않았습니다.");
+        }
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(found.signatureUrl())).timeout(API_TIMEOUT)
+                        .header("User-Agent", "WINTECH_PDF/" + currentVersion).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new UpdateFailedException("설치 파일의 서명을 내려받지 못했습니다 (HTTP " + response.statusCode() + ").");
+        }
+        return response.body();
+    }
+
+    /**
+     * Whether {@code signature} (Base64, ECDSA P-256 with SHA-256) was made with the private key of {@code publicKey}
+     * over the line {@code installer/SignRelease.java} signs: "hash  file name", as in the .sha256 file.
+     */
+    static boolean signed(String publicKey, String signature, String sha256, String fileName) {
+        try {
+            PublicKey key = KeyFactory.getInstance("EC")
+                    .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)));
+            Signature verifier = Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(key);
+            verifier.update((sha256 + "  " + fileName + "\n").getBytes(StandardCharsets.UTF_8));
+            return verifier.verify(Base64.getDecoder().decode(signature.strip()));
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
+            log.warn("Could not check the installer's signature: {}", e.toString());
+            return false;
         }
     }
 

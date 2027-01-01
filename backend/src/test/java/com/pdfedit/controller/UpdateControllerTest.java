@@ -12,7 +12,7 @@ class UpdateControllerTest {
 
     /** Updating switched off, so nothing here can reach the network or start anything. */
     private final UpdateController controller = new UpdateController(
-            new UpdateService(false, "0.051", "me/app", "http://127.0.0.1:1", "", new GenericApplicationContext()));
+            new UpdateService(false, "0.051", "me/app", "http://127.0.0.1:1", "", "", new GenericApplicationContext()));
 
     @Test
     void anInstallRequestWithoutTheAppsOwnHeaderIsRefused() {

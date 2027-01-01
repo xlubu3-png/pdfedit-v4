@@ -47,6 +47,14 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # 열쇠가 없거나 짝이 안 맞으면 10분 넘게 만든 뒤가 아니라 여기서 멈춥니다. 비밀 열쇠는 이 단계와 마지막 단계에만 줍니다.
+      - name: 업데이트 서명 열쇠 확인
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: java '-Dstdout.encoding=UTF-8' '-Dstderr.encoding=UTF-8' installer/SignRelease.java backend/src/main/resources/application.yml
+
       - name: Node 준비
         uses: actions/setup-node@v5
         with:
@@ -131,4 +139,5 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: .\installer\publish-release.ps1

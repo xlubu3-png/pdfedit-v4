@@ -10,7 +10,9 @@
   -Notes "..."; text without Korean is refused. The release is titled "WINTECH 문서편집기 v<version>".
 
   The app downloads only the file named WINTECH_PDF_Setup_*.exe from the release and refuses it unless it
-  matches the published hash (GitHub's own digest of the asset, or the .sha256 file uploaded here).
+  matches the published hash (GitHub's own digest of the asset, or the .sha256 file uploaded here). Once
+  app.update.public-key is set it must also be signed (.sig, made by SignRelease.java): that needs Java and the
+  private key in the environment variable UPDATE_SIGNING_KEY.
 
   Needs the GitHub CLI (gh), logged in (gh auth login) with rights on the repository, and the commit of this
   version pushed. -Draft creates the release unpublished. The GitHub Actions workflow build-installer.yml runs
@@ -76,12 +78,19 @@ try {
     $utf8 = New-Object Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($sumsFile, "$hash  $(Split-Path $installer -Leaf)`n", $utf8)
 
+    # Writes "<installer>.sig" when the app has a public key, and fails without the private key that belongs to it.
+    $signature = "$installer.sig"
+    java '-Dstdout.encoding=UTF-8' '-Dstderr.encoding=UTF-8' (Join-Path $PSScriptRoot 'SignRelease.java') `
+        (Join-Path $root 'backend\src\main\resources\application.yml') $installer
+    if ($LASTEXITCODE -ne 0) { throw '설치 파일에 서명하지 못했습니다. 위에 나온 메시지를 확인하세요.' }
+
     # Handed to gh as a file: Windows PowerShell 5.1 breaks quotes inside arguments to programs, and notes have them.
     $notesOut = Join-Path $PSScriptRoot "dist\release-notes-$version.md"
     [IO.File]::WriteAllText($notesOut, "$Notes`n", $utf8)
 
     $ghArgs = @('release', 'create', $tag, $installer, $sumsFile, '--title', "WINTECH 문서편집기 v$version",
         '--notes-file', $notesOut, '--target', (git rev-parse HEAD))
+    if (Test-Path $signature) { $ghArgs += $signature }
     if ($Draft) { $ghArgs += '--draft' }
     & gh @ghArgs
     if ($LASTEXITCODE -ne 0) { throw 'GitHub 릴리스를 만들지 못했습니다 (gh release create). 위에 나온 메시지를 확인하세요.' }

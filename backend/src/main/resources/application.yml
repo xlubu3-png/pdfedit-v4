@@ -14,6 +14,9 @@ app:
     # Switched on by the installer build (application-installed.yml); never in development.
     enabled: false
     repo: xlubu3-png/pdfedit-v4
+    # The public half of the key the installers are signed with (made with installer/make-signing-key.html). Once set,
+    # an update without a valid signature is refused, and a release cannot be published without the private half.
+    public-key: ""
   # When set (PDFEDIT_PASSWORD), every request must carry this password (HTTP Basic, any user name):
   # for an app reachable by others, e.g. on a NAS. Empty = no login.
   password: ${PDFEDIT_PASSWORD:}

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing may leave this page: no connection, no outside script. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>업데이트 서명 열쇠 만들기</title>
+<style>
+  body { font: 16px/1.6 "Malgun Gothic", "Noto Sans KR", sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #1f2937; }
+  h1 { font-size: 24px; } h2 { font-size: 18px; margin: 28px 0 6px; }
+  button { font: inherit; font-weight: 600; padding: 8px 16px; border: 1px solid #1d4ed8; border-radius: 6px; background: #1d4ed8; color: #fff; cursor: pointer; }
+  button.plain { background: #fff; color: #1d4ed8; }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea { width: 100%; box-sizing: border-box; font: 13px/1.5 Consolas, monospace; margin: 8px 0; }
+  .warn { color: #b91c1c; font-weight: 600; } [hidden] { display: none; }
+</style>
+</head>
+<body>
+<h1>업데이트 서명 열쇠 만들기</h1>
+<p>열쇠는 이 PC 안에서만 만들어지고 어디로도 보내지 않습니다. <b>처음 한 번만</b> 만듭니다.</p>
+<button id="make">열쇠 만들기</button>
+<p id="error" class="warn" role="alert"></p>
+<div id="result" hidden>
+  <h2>1. 비밀 열쇠 보관하기</h2>
+  <p class="warn">채팅·메일·저장소에 올리지 마세요. 잃어버리면 이미 설치된 프로그램이 자동 업데이트를 받지 못합니다.</p>
+  <button id="save">비밀 열쇠 파일로 저장</button>
+  <p>저장한 파일을 USB처럼 안전한 곳에 한 벌 더 복사해 두세요.</p>
+  <h2>2. 비밀 열쇠를 GitHub에 등록하기</h2>
+  <p>저장소의 Settings → Secrets and variables → Actions → New repository secret<br>
+     Name: <b>UPDATE_SIGNING_KEY</b> / Secret: 아래 단추로 복사한 값</p>
+  <button id="copy-private" class="plain">비밀 열쇠 복사</button>
+  <h2>3. 공개 열쇠를 프로그램에 넣기</h2>
+  <p>아래 공개 열쇠는 알려져도 되는 값입니다. 이것만 전달해 주세요.</p>
+  <textarea id="public" rows="3" readonly aria-label="공개 열쇠"></textarea>
+  <button id="copy-public" class="plain">공개 열쇠 복사</button>
+</div>
+<script>
+  const el = id => document.getElementById(id);
+  const base64 = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+  let privateKey = '';
+  let saved = false;
+
+  el('make').onclick = async () => {
+    try {
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      privateKey = base64(await crypto.subtle.exportKey('pkcs8', keys.privateKey));
+      el('public').value = base64(await crypto.subtle.exportKey('spki', keys.publicKey));
+      el('result').hidden = false;
+      el('make').disabled = true; // a second pair would only be mixed up with the first
+    } catch (e) {
+      el('error').textContent = '열쇠를 만들지 못했습니다. 이 파일을 내려받아 Edge나 Chrome으로 직접 열어 주세요.';
+    }
+  };
+  el('save').onclick = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([privateKey + '\n'], { type: 'text/plain' }));
+    link.download = 'WINTECH_PDF_비밀열쇠_공유금지.txt';
+    link.click();
+    saved = true;
+  };
+  const copy = (button, text) => button.onclick = async () => {
+    await navigator.clipboard.writeText(text());
+    const label = button.textContent;
+    button.textContent = '복사했습니다';
+    setTimeout(() => { button.textContent = label; }, 1500);
+  };
+  copy(el('copy-private'), () => privateKey);
+  copy(el('copy-public'), () => el('public').value);
+  addEventListener('beforeunload', e => { if (privateKey && !saved) e.preventDefault(); });
+</script>
+</body>
+</html>

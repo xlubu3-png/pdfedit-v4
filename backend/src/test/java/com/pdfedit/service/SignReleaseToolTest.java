@@ -121,4 +121,13 @@ class SignReleaseToolTest {
         assertThat(run.exit()).as(run.output()).isZero();
         assertThat(folder.resolve(NAME + ".sig")).doesNotExist();
     }
+
+    /** A key pasted wrong would make every installed copy refuse every update: another key's signature must be told wrong. */
+    @Test
+    void theKeyInTheAppsSettingsIsReadable() throws Exception {
+        Run run = run(base64(newKeys().getPrivate().getEncoded()), "src/main/resources/application.yml");
+
+        assertThat(run.exit()).isNotZero();
+        assertThat(run.output()).contains("짝이 맞지 않습니다");
+    }
 }

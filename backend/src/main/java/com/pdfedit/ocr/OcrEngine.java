@@ -16,6 +16,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
@@ -78,31 +80,46 @@ public final class OcrEngine implements AutoCloseable {
 
     private final OrtEnvironment env;
     private final OrtSession detector;
-    private final OrtSession reader;
+    private final Reader reader;
+    /** The reader for handwriting, started with the first line the other one is unsure of: many pages have none. */
+    private Reader handwriting;
     private final String detInput;
-    private final String recInput;
-    /** Index 0 is the CTC blank; the last entry is a space. */
-    private final String[] characters;
-    /** How many likelihoods the reader gives at every step: a few more than there are characters. */
-    private final int recClasses;
 
-    private OcrEngine(OrtEnvironment env, OrtSession detector, OrtSession reader) throws OrtException {
+    private OcrEngine(OrtEnvironment env, OrtSession detector, Reader reader) {
         this.env = env;
         this.detector = detector;
         this.reader = reader;
         this.detInput = detector.getInputNames().iterator().next();
-        this.recInput = reader.getInputNames().iterator().next();
-        long[] recShape = ((TensorInfo) reader.getOutputInfo().values().iterator().next().getInfo()).getShape();
-        this.recClasses = (int) recShape[recShape.length - 1];
-        String list = reader.getMetadata().getCustomMetadata().get("character");
-        if (list == null) {
-            throw new IllegalStateException("The recognition model carries no character list");
+    }
+
+    /** The characters the readers know, in the order of their classes; the first reader knows all but the last two. */
+    static final String[] CHARACTERS = characters();
+
+    /**
+     * Taken from a file of their own, not from the model: read out of the model by the engine's Java side, letters
+     * beyond the first 65,536 (𝑢, 𝜓) come garbled and the list loses its end, and with it the last classes: ψ, ω and
+     * the space, so that no space the model read ever reached the text.
+     */
+    private static String[] characters() {
+        try (InputStream in = OcrEngine.class.getResourceAsStream("/ocr/characters.txt")) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).stripTrailing().split("\\r?\\n");
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
         }
-        String[] chars = list.split("\\r?\\n", -1);
-        this.characters = new String[chars.length + 2];
-        this.characters[0] = "";
-        System.arraycopy(chars, 0, this.characters, 1, chars.length);
-        this.characters[chars.length + 1] = " ";
+    }
+
+    /** A model that reads lines. {@code classes}: how many likelihoods it gives at every step. */
+    record Reader(OrtSession session, String input, int classes) {
+
+        static Reader of(OrtSession session) throws OrtException {
+            long[] shape = ((TensorInfo) session.getOutputInfo().values().iterator().next().getInfo()).getShape();
+            return new Reader(session, session.getInputNames().iterator().next(), (int) shape[shape.length - 1]);
+        }
+
+        /** What a class stands for: nothing for the first (the CTC blank), a space for the last. */
+        String character(int c) {
+            return c == 0 ? "" : c == classes - 1 ? " " : CHARACTERS[c - 1];
+        }
     }
 
     /** The engine with the models bundled with the app. */
@@ -111,21 +128,36 @@ public final class OcrEngine implements AutoCloseable {
         // No usage reports to Microsoft from the engine (it sends them where its build has them on): nothing of the
         // app or its documents leaves the PC.
         env.setTelemetry(false);
-        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            // Not every core: recognition runs in the background as scans are opened, and with all cores busy for
-            // minutes the PC (and the app's own screen) went slow. Half of them, at least two.
-            options.setIntraOpNumThreads(threads());
-            options.setInterOpNumThreads(1);
-            // No memory kept back between pages: the engine kept every page's working memory (sized by the biggest
-            // page read so far) for the next one, well over 1 GB after a few scans, held until the engine is put
-            // down. Measured: about a quarter less memory at the peak, recognition about a tenth slower.
-            options.setCPUArenaAllocator(false);
-            options.setMemoryPatternOptimization(false);
+        try (OrtSession.SessionOptions options = options()) {
             OrtSession detector = env.createSession(model("det.onnx"), options);
-            OrtSession reader = env.createSession(model("rec-korean.onnx"), options);
-            return new OcrEngine(env, detector, reader);
+            return new OcrEngine(env, detector, Reader.of(env.createSession(model("rec-korean.onnx"), options)));
         }
+    }
+
+    private static OrtSession.SessionOptions options() throws OrtException {
+        OrtSession.SessionOptions options = new OrtSession.SessionOptions();
+        options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        // Not every core: recognition runs in the background as scans are opened, and with all cores busy for
+        // minutes the PC (and the app's own screen) went slow. Half of them, at least two.
+        options.setIntraOpNumThreads(threads());
+        options.setInterOpNumThreads(1);
+        // No memory kept back between pages: the engine kept every page's working memory (sized by the biggest
+        // page read so far) for the next one, well over 1 GB after a few scans, held until the engine is put
+        // down. Measured: about a quarter less memory at the peak, recognition about a tenth slower.
+        options.setCPUArenaAllocator(false);
+        options.setMemoryPatternOptimization(false);
+        return options;
+    }
+
+    private Reader handwriting() throws OrtException {
+        if (handwriting == null) {
+            try (OrtSession.SessionOptions options = options()) {
+                handwriting = Reader.of(env.createSession(model("rec-korean-handwriting.onnx"), options));
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        return handwriting;
     }
 
     /** The cores recognition may use: half of the PC's, at least two (one on a one-core PC). */
@@ -326,6 +358,7 @@ public final class OcrEngine implements AutoCloseable {
         List<float[]> allBoxes = new ArrayList<>(boxes);
         List<Read> allReads = new ArrayList<>(java.util.Arrays.asList(reads));
         splitTwoLineBoxes(image, allBoxes, allReads);
+        readHandwriting(image, allBoxes, allReads);
 
         String[] texts = new String[allReads.size()];
         float[] scores = new float[allReads.size()];
@@ -362,6 +395,78 @@ public final class OcrEngine implements AutoCloseable {
         }
         return new Pass(lines, dropped);
     }
+
+    /** A line read at least this surely is not read again as handwriting. */
+    private static final float HAND_UNSURE = 0.95f;
+    /** The handwriting reader must be this much surer of a line to be believed on a page that is printed... */
+    private static final float HAND_MARGIN = 0.05f;
+    /** ...a page where at least this share of the lines is read so much surer by it is handwritten: there just surer. */
+    private static final double HAND_PAGE = 0.3;
+    /** Words in Latin letters ("kW", "Pump") read at least this surely stay: the handwriting reader knows them less. */
+    private static final float HAND_LATIN = 0.7f;
+    /** A line at first too unsure to keep is brought back when read at least this surely, as more than one letter. */
+    private static final float HAND_BACK = 0.7f;
+    private static final Pattern LATIN = Pattern.compile("[A-Za-z].*[A-Za-z]");
+
+    /**
+     * Lines the reader is unsure of read again by the one that learned handwriting, and the surer reading kept. Only
+     * those: that reader alone does worse on print (of long printed lines it got twice as many letters wrong).
+     */
+    private void readHandwriting(BufferedImage image, List<float[]> boxes, List<Read> reads) throws OrtException {
+        List<int[]> crops = new ArrayList<>();
+        List<int[]> sizes = new ArrayList<>();
+        List<Way> ways = new ArrayList<>();
+        int across = 0;
+        for (int k = 0; k < reads.size(); k++) {
+            if (reads.get(k).orientation() == null) {
+                across++;
+                if (reads.get(k).score() < HAND_UNSURE) {
+                    addCrop(crops, sizes, ways, crop(image, boxes.get(k)), new Way(k, Way.ACROSS, null));
+                }
+            }
+        }
+        if (crops.isEmpty()) {
+            return;
+        }
+        Read[] again = new Read[crops.size()];
+        recognize(handwriting(), crops, sizes, again);
+        int surer = 0;
+        for (int c = 0; c < again.length; c++) {
+            if (again[c].score() > reads.get(ways.get(c).box()).score() + HAND_MARGIN) {
+                surer++;
+            }
+        }
+        float margin = surer >= HAND_PAGE * across ? 0 : HAND_MARGIN;
+        for (int c = 0; c < again.length; c++) {
+            int k = ways.get(c).box();
+            Read read = reads.get(k);
+            if (handwritten(read.text(), read.score(), again[c].text(), again[c].score(), margin)) {
+                reads.set(k, again[c]);
+            }
+        }
+    }
+
+    /** Whether a line is taken as the handwriting reader read it ({@code hand}) rather than as first read. */
+    static boolean handwritten(String text, float score, String hand, float handScore, float margin) {
+        return score < HAND_UNSURE && handScore > score + margin && !hand.isBlank()
+                && (score >= MIN_SCORE
+                        || handScore >= HAND_BACK && hand.codePoints().filter(Character::isLetterOrDigit).count() > 1)
+                && !(score >= HAND_LATIN && LATIN.matcher(text).find())
+                // Told by their shape (rereadMarked); this reader does not know them either.
+                && text.indexOf('△') < 0 && text.indexOf('▲') < 0
+                && !separatorsLost(text, hand);
+    }
+
+    /** Whether both say the same digits, {@code hand} with fewer separators between them ("8.470.000", "8470000"). */
+    private static boolean separatorsLost(String text, String hand) {
+        return separators(hand) < separators(text) && text.replaceAll("\\D", "").equals(hand.replaceAll("\\D", ""));
+    }
+
+    private static long separators(String text) {
+        return SEPARATOR.matcher(text).results().count();
+    }
+
+    private static final Pattern SEPARATOR = Pattern.compile("(?<=\\d)[.,-](?=\\d)");
 
     /** The marks a table's cells are ticked with; one alone in a cell is read unsurely more often than words are. */
     private static final String MARKS = "○●◎×△▲□■◇◆";
@@ -1518,27 +1623,30 @@ public final class OcrEngine implements AutoCloseable {
         double ratio = Math.max((double) w / h, (double) REC_MIN_WIDTH / REC_HEIGHT);
         int width = (int) (REC_HEIGHT * ratio);
         int resized = Math.max((int) Math.min(Math.ceil(REC_HEIGHT * (double) w / h), width), 1);
-        int plane = REC_HEIGHT * width;
+        Reader by = reader;
+        float[] probs = likelihoods(by, rgb, w, h, width, resized);
         int steps = stepsOf(width);
-        int classes = recClasses;
-        float[] probs = new float[steps * classes];
-        try (NativeFloats input = new NativeFloats(); NativeFloats output = new NativeFloats()) {
-            FloatBuffer in = input.of(3 * plane);
-            putResized(rgb, w, h, resized, REC_HEIGHT, in, 0, width, plane);
-            FloatBuffer out = output.of(steps * classes);
-            run(reader, recInput, in, new long[] {1, 3, REC_HEIGHT, width}, out, new long[] {1, steps, classes});
-            out.get(0, probs);
+        Read best = decode(by, FloatBuffer.wrap(probs), 0, steps, (double) width / steps / resized);
+        if (best.score() < HAND_UNSURE) {
+            // As recognition chose between the two readers.
+            float[] handProbs = likelihoods(handwriting(), rgb, w, h, width, resized);
+            Read hand = decode(handwriting(), FloatBuffer.wrap(handProbs), 0, steps, (double) width / steps / resized);
+            if (handwritten(best.text(), best.score(), hand.text(), hand.score(), HAND_MARGIN)) {
+                by = handwriting();
+                probs = handProbs;
+                best = hand;
+            }
         }
-        Read best = decode(FloatBuffer.wrap(probs), 0, steps, classes, (double) width / steps / resized);
-        List<Float> bestConfidences = letterConfidences(probs, steps, classes, best.text());
+        int classes = by.classes();
+        List<Float> bestConfidences = letterConfidences(by, probs, steps, best.text());
         List<Candidate> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         String bestLetters = best.text().replace(" ", "");
         for (Map.Entry<List<Integer>, Double> beam : beamSearch(probs, steps, classes)) {
             StringBuilder letters = new StringBuilder();
             for (int c : beam.getKey()) {
-                if (c < characters.length && !characters[c].isBlank()) {
-                    letters.append(characters[c]);
+                if (!by.character(c).isBlank()) {
+                    letters.append(by.character(c));
                 }
             }
             String text = letters.toString().equals(bestLetters) ? best.text() : laidOutLike(best.text(), letters.toString());
@@ -1553,11 +1661,27 @@ public final class OcrEngine implements AutoCloseable {
         return total <= 0 ? out : out.stream().map(c -> new Candidate(c.text(), c.probability() / total, c.confidences())).toList();
     }
 
+    /** What a reader gives for one line's picture. */
+    private float[] likelihoods(Reader by, int[] rgb, int w, int h, int width, int resized) throws OrtException {
+        int plane = REC_HEIGHT * width;
+        int steps = stepsOf(width);
+        float[] probs = new float[steps * by.classes()];
+        try (NativeFloats input = new NativeFloats(); NativeFloats output = new NativeFloats()) {
+            FloatBuffer in = input.of(3 * plane);
+            putResized(rgb, w, h, resized, REC_HEIGHT, in, 0, width, plane);
+            FloatBuffer out = output.of(probs.length);
+            run(by.session(), by.input(), in, new long[] {1, 3, REC_HEIGHT, width}, out, new long[] {1, steps, by.classes()});
+            out.get(0, probs);
+        }
+        return probs;
+    }
+
     /**
      * How sure the reader was of each char of {@code text} (its greedy reading): the probability of the class it
      * chose at the step the letter was read, 1 for the spaces; null when the letters do not line up with the text.
      */
-    private List<Float> letterConfidences(float[] probs, int steps, int classes, String text) {
+    private List<Float> letterConfidences(Reader by, float[] probs, int steps, String text) {
+        int classes = by.classes();
         List<Float> letters = new ArrayList<>();
         int previous = -1;
         for (int t = 0; t < steps; t++) {
@@ -1569,8 +1693,8 @@ public final class OcrEngine implements AutoCloseable {
                     bestProb = probs[t * classes + c];
                 }
             }
-            if (best != previous && best != 0 && best < characters.length && !characters[best].isBlank()) {
-                for (int k = 0; k < characters[best].length(); k++) {
+            if (best != previous && best != 0 && !by.character(best).isBlank()) {
+                for (int k = 0; k < by.character(best).length(); k++) {
                     letters.add(Math.round(bestProb * 1000) / 1000f);
                 }
             }
@@ -1669,12 +1793,16 @@ public final class OcrEngine implements AutoCloseable {
     }
 
     private void recognize(List<int[]> crops, List<int[]> sizes, Read[] reads) throws OrtException {
+        recognize(reader, crops, sizes, reads);
+    }
+
+    private void recognize(Reader by, List<int[]> crops, List<int[]> sizes, Read[] reads) throws OrtException {
         Integer[] order = new Integer[crops.size()];
         for (int k = 0; k < order.length; k++) {
             order[k] = k;
         }
         Arrays.sort(order, Comparator.comparingDouble(k -> (double) sizes.get(k)[0] / sizes.get(k)[1]));
-        int classes = recClasses;
+        int classes = by.classes();
         try (NativeFloats inputs = new NativeFloats(); NativeFloats outputs = new NativeFloats()) {
             for (int begin = 0; begin < order.length; begin += REC_BATCH) {
                 int end = Math.min(order.length, begin + REC_BATCH);
@@ -1698,28 +1826,25 @@ public final class OcrEngine implements AutoCloseable {
                 }
                 int steps = stepsOf(width);
                 FloatBuffer probs = outputs.of(n * steps * classes);
-                run(reader, recInput, input, new long[] {n, 3, REC_HEIGHT, width}, probs, new long[] {n, steps, classes});
+                run(by.session(), by.input(), input, new long[] {n, 3, REC_HEIGHT, width}, probs, new long[] {n, steps, classes});
                 for (int i = 0; i < n; i++) {
                     // Step t of the output covers the input's columns around (t + 0.5) * width / steps.
                     double stepWidth = (double) width / steps / resizedWidths[i];
-                    reads[order[begin + i]] = decode(probs, i * steps * classes, steps, classes, stepWidth);
+                    reads[order[begin + i]] = decode(by, probs, i * steps * classes, steps, stepWidth);
                 }
             }
         }
     }
 
     /**
-     * Greedy CTC: the likeliest class at every step, repeats merged, blanks dropped. On some lines the Korean
-     * model gives no space at all; there a space is put where two letters are read further apart than letters
-     * of a word are ({@link #spaceGap}). A line where the model did give spaces keeps its own: those come from
-     * text set wide (justified), where gaps tell nothing.
+     * Greedy CTC: the likeliest class at every step, repeats merged, blanks dropped. The reader gives some of a
+     * line's spaces and leaves out others; a space is also put where two letters are read further apart than letters
+     * of a word are ({@link #spaceGap}).
      */
-    private Read decode(FloatBuffer probs, int base, int steps, int classes, double stepWidth) {
-        List<String> text = new ArrayList<>();
-        List<Float> textAt = new ArrayList<>();
+    private static Read decode(Reader by, FloatBuffer probs, int base, int steps, double stepWidth) {
+        int classes = by.classes();
         List<String> spaced = new ArrayList<>();
         List<Float> spacedAt = new ArrayList<>();
-        boolean modelSpaces = false;
         double sum = 0;
         int count = 0;
         int previous = -1;
@@ -1737,11 +1862,13 @@ public final class OcrEngine implements AutoCloseable {
                     bestProb = p;
                 }
             }
-            if (best != previous && best != 0 && best < characters.length) {
-                String ch = characters[best];
+            if (best != previous && best != 0) {
+                String ch = by.character(best);
                 float at = (float) Math.min(1, (t + 0.5) * stepWidth);
                 if (ch.isBlank()) {
-                    modelSpaces = true;
+                    spaced.add(" ");
+                    spacedAt.add(at);
+                    lastChar = null;
                 } else {
                     if (lastChar != null && t - lastStep > spaceGap(lastChar, ch)) {
                         spaced.add(" ");
@@ -1752,15 +1879,12 @@ public final class OcrEngine implements AutoCloseable {
                     spaced.add(ch);
                     spacedAt.add(at);
                 }
-                text.add(ch);
-                textAt.add(at);
                 sum += bestProb;
                 count++;
             }
             previous = best;
         }
-        return tidy(modelSpaces ? text : spaced, modelSpaces ? textAt : spacedAt,
-                count == 0 ? 0 : (float) (sum / count));
+        return tidy(spaced, spacedAt, count == 0 ? 0 : (float) (sum / count));
     }
 
     /**
@@ -1793,8 +1917,11 @@ public final class OcrEngine implements AutoCloseable {
         return new Read(out.toString(), score, at, null);
     }
 
+    /** A W standing before an amount with its thousands parted. */
+    private static final Pattern WON_AS_W = Pattern.compile("(?<![A-Za-z0-9])[Ww](?= ?\\d{1,3}(?:,\\d{3})+(?![\\d,]))");
+
     /**
-     * Two marks the reader gets wrong (kordoc 4.25.21): the per-mille sign ‰ read as "%。" is put back, and a
+     * Marks the reader gets wrong (kordoc 4.25.21): the per-mille sign ‰ read as "%。" is put back, and a
      * full-width full stop "。" right after a Hangul syllable or a digit (Korean text ends a sentence or a number with
      * "."; "。" is Chinese and Japanese) becomes ".". At the head of a line "。" is a small round bullet: left alone.
      */
@@ -1810,6 +1937,17 @@ public final class OcrEngine implements AutoCloseable {
                 i--;
             } else if (isHangul(before) || Character.isDigit(before)) {
                 text.setCharAt(i, '.');
+            }
+        }
+        // The first reader does not know ₩ and reads W; the one for handwriting reads a W after Latin letters as ₩.
+        Matcher amount = WON_AS_W.matcher(text);
+        while (amount.find()) {
+            text.setCharAt(amount.start(), '₩');
+        }
+        for (int i = 1; i < text.length(); i++) {
+            char before = text.charAt(i - 1);
+            if (text.charAt(i) == '₩' && (before >= 'a' && before <= 'z' || before >= 'A' && before <= 'Z')) {
+                text.setCharAt(i, 'W');
             }
         }
     }
@@ -1915,6 +2053,9 @@ public final class OcrEngine implements AutoCloseable {
      */
     public synchronized void close() throws OrtException {
         detector.close();
-        reader.close();
+        reader.session().close();
+        if (handwriting != null) {
+            handwriting.session().close();
+        }
     }
 }

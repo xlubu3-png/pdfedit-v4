@@ -30,4 +30,14 @@ class MarksTest {
         assertThat(fixed("。 항목")).isEqualTo("。 항목");
         assertThat(fixed("ABC。")).isEqualTo("ABC。");
     }
+
+    @Test
+    void wonBeforeAnAmount() {
+        assertThat(fixed("W8,470,000")).isEqualTo("₩8,470,000");
+        assertThat(fixed("합계 w 1,250,000원")).isEqualTo("합계 ₩ 1,250,000원");
+        // A W that is a letter stays one.
+        assertThat(fixed("15kW 1,250")).isEqualTo("15kW 1,250");
+        assertThat(fixed("W300")).isEqualTo("W300");
+        assertThat(fixed("15k₩")).isEqualTo("15kW");
+    }
 }

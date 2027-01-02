@@ -18,6 +18,7 @@ WINTECH 문서편집기는 **회사 안에서 쓰는 프로그램**입니다. �
 | Logback | EPL-1.0 / LGPL-2.1 중 선택 | EPL-1.0을 골라 씀: 라이선스 사본 제공, 소스를 얻을 수 있는 곳 안내 | 고지 파일 (`texts/logback-LICENSE.txt`, `EPL-1.0.txt`). 소스: https://github.com/qos-ch/logback |
 | Jakarta Annotations | EPL-2.0 / GPL-2.0+CE | 라이선스 사본 제공 | 고지 파일 (자동) |
 | PaddleOCR PP-OCRv5 모델 (RapidOCR 변환본) | Apache-2.0 | 라이선스 사본, 출처 표시 | 고지 파일, `backend/src/main/resources/ocr/README.md` |
+| korean-handwriting-rec 손글씨 인식 모델 | Apache-2.0 (학습에 쓴 데이터: AI Hub) | 라이선스 사본, 출처 표시. 학습 데이터는 들어 있지 않음 | 고지 파일(AI Hub 데이터 이름과 함께), `backend/src/main/resources/ocr/README.md`. 고쳐 쓰지 않음 |
 | 한글 편집기 글꼴 (나눔·Noto·Pretendard·D2Coding 등) | SIL OFL 1.1 | 라이선스와 저작권 표시를 함께 둘 것, **글꼴만 따로 팔지 말 것** | 고지 파일, `hwp-studio/fonts/FONTS.md` |
 | Latin Modern Math | GUST Font License (LPPL 1.3c) | 라이선스 사본, 고치면 이름 바꾸기 권고 | 고지 파일 (`texts/LPPL-1.3c.txt`) |
 | 카페24 써라운드·슈퍼매직, 행복고딕 | 각 배포처의 무료 글꼴 약관 | 배포처 안내로는 기업도 무료로 쓸 수 있고, 글꼴 파일 자체를 팔거나 고쳐 배포하면 안 됨 | 고치거나 따로 배포하지 않음 |
@@ -57,6 +58,7 @@ WINTECH 문서편집기는 **회사 안에서 쓰는 프로그램**입니다. �
 | `EPL-1.0.txt`, `OFL-1.1.txt`, `LPPL-1.3c.txt` | SPDX license-list-data |
 | `jspecify-LICENSE.txt` | github.com/jspecify/jspecify v1.0.0 |
 | `snakeyaml-LICENSE.txt` | github.com/snakeyaml/snakeyaml |
+| `korean-handwriting-rec-LICENSE.txt` | github.com/VerifiedIdiot/korean-handwriting-rec |
 | `skia-LICENSE.txt` | github.com/google/skia (CanvasKit) |
 | `kordoc-LICENSE.txt` | github.com/chrisryugj/kordoc |
 | `PaddleOCR-LICENSE.txt`, `RapidOCR-LICENSE.txt` | github.com/PaddlePaddle/PaddleOCR, github.com/RapidAI/RapidOCR |
